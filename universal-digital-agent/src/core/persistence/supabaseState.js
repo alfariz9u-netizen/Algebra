@@ -183,17 +183,39 @@ class WriteBehindQueue {
 
   async reconcileNow() {
     if (!this.needsReconcile || !this._reconcile) return false;
+    // One attempt at a time, and exponential backoff between attempts (30s .. 10min): a permanently broken
+    // remote (e.g. the table was never created) used to be retried in a tight loop and flood the logs.
+    if (this._reconciling) return false;
+    const now = Date.now();
+    if (now < (this._nextReconcileAt || 0)) return false;
+    this._reconciling = true;
     try {
       await this._reconcile();
       this.needsReconcile = false;
+      this._reconcileFailures = 0;
+      this._nextReconcileAt = 0;
+      this._lastLoggedMessage = null;
       if (this._timer) {
         clearInterval(this._timer);
         this._timer = null;
       }
       return true;
     } catch (err) {
-      console.warn(`[state:${this.label}] re-sync still failing: ${err.message}`);
+      this._reconcileFailures = (this._reconcileFailures || 0) + 1;
+      this._nextReconcileAt = Date.now() + Math.min(30000 * 2 ** (this._reconcileFailures - 1), 10 * 60 * 1000);
+      // Log a given error once, then only occasionally; and say what to DO about a missing table.
+      const msg = String(err.message);
+      if (msg !== this._lastLoggedMessage || this._reconcileFailures % 10 === 0) {
+        const missing = /PGRST205|42P01|Could not find the table/i.test(msg);
+        console.warn(
+          `[state:${this.label}] re-sync still failing (attempt ${this._reconcileFailures}, next retry in ${Math.round((this._nextReconcileAt - Date.now()) / 1000)}s): ${msg}` +
+            (missing ? " — the Supabase table does not exist: run supabase/migrations/001_state_tables.sql in the Supabase SQL Editor (then Settings > API > reload schema if needed)." : "")
+        );
+        this._lastLoggedMessage = msg;
+      }
       return false;
+    } finally {
+      this._reconciling = false;
     }
   }
 
