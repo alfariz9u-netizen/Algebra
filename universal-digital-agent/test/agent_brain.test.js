@@ -141,3 +141,11 @@ test("self-diagnosis: repeated auth failures block a connector; QA failures do n
   economics.record({ type: "task_completed", taskId: "ok", connector: "dead", expectedRevenueUsd: 0, timestamp: NOW });
   assert.strictEqual(brain.diagnose("dead").blocked, false);
 });
+
+test("dead platform / missing dependency is a config problem (opens the circuit), a listing 404 is not", () => {
+  const { classifyError } = LearningEngine;
+  assert.strictEqual(classifyError(new Error("OpenTask GET /tasks failed: 404 The deployment could not be found on Vercel. DEPLOYMENT_NOT_FOUND")).kind, "config");
+  assert.strictEqual(classifyError(new Error("agentsbazaar package not installed. Run: pip install agentsbazaar")).kind, "config");
+  assert.strictEqual(classifyError(new Error("GET /jobs/123 failed: 404 not found")).kind, "listing_defect");
+  assert.strictEqual(classifyError(new Error("401 unauthorized")).kind, "auth");
+});
