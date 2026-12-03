@@ -27,6 +27,9 @@ function contentFingerprint(text) {
 function classifyError(err) {
   const msg = String((err && err.message) || err || "");
   if (/CREDENTIAL_REQUIRED|NOT_SUPPORTED|NOT_CONNECTED|does not support/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
+  // The platform itself is gone / the runtime is missing a dependency: retrying every cycle can never work
+  // until a human changes something, so treat it like a config problem (long backoff), NOT as a bad listing.
+  if (/DEPLOYMENT_NOT_FOUND|deployment (could )?not (be )?found|ENOTFOUND|not installed|pip install|ModuleNotFoundError|No module named|command not found/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
   if (/\b401\b|unauthorized|\b403\b|forbidden|invalid[_ -]?api[_ -]?key/i.test(msg)) return { kind: "auth", retryable: false, perListing: false };
   if (/\b429\b|rate limit/i.test(msg)) return { kind: "rate_limit", retryable: true, perListing: false };
   if (/\b5\d\d\b|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|network/i.test(msg)) return { kind: "transient", retryable: true, perListing: false };
