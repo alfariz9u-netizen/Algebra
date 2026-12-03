@@ -125,3 +125,19 @@ test("pipeline: the same job re-posted under a new id is not drafted (no LLM tok
   assert.strictEqual(agent.economics.summary().totalRevenueUsd, 0);
   assert.ok(agent.dashboard().brain.connectors.fake);
 });
+
+test("self-diagnosis: repeated auth failures block a connector; QA failures do not", () => {
+  const { economics, brain } = setup();
+  const strat = { connectorName: "dead" };
+  for (let i = 0; i < 3; i++) economics.record({ type: "task_failed", taskId: `d${i}`, connector: "dead", reason: "401 unauthorized", failureKind: "auth", timestamp: NOW });
+  assert.strictEqual(brain.planCycle(strat, { maxOpportunities: 2 }).mode, "probe"); // first cycle is the occasional probe
+  const plan = brain.planCycle(strat, { maxOpportunities: 2 });
+  assert.strictEqual(plan.run, false);
+  assert.strictEqual(plan.mode, "blocked");
+  assert.strictEqual(brain.planCycle(strat, { maxOpportunities: 2 }).run, false);
+  for (let i = 0; i < 5; i++) economics.record({ type: "task_failed", taskId: `q${i}`, connector: "weak", reason: "qa", failureKind: "qa", timestamp: NOW });
+  assert.strictEqual(brain.planCycle({ connectorName: "weak" }, { maxOpportunities: 1 }).run, true);
+  // a success after the streak un-blocks it
+  economics.record({ type: "task_completed", taskId: "ok", connector: "dead", expectedRevenueUsd: 0, timestamp: NOW });
+  assert.strictEqual(brain.diagnose("dead").blocked, false);
+});
