@@ -25,6 +25,8 @@ const DEFAULTS = {
   minSamples: Number(process.env.BRAIN_MIN_SAMPLES || 8), // mature deliveries before a connector can be judged
   probeEveryNCycles: Number(process.env.BRAIN_PROBE_EVERY || 4), // a throttled connector is still probed now and then
   bidPatience: Number(process.env.BRAIN_BID_PATIENCE || 24), // bids with zero observed wins AND zero payments before throttling
+  failStreak: Number(process.env.BRAIN_FAIL_STREAK || 3), // consecutive same-cause permanent failures before a connector is blocked
+  blockedProbeEvery: Number(process.env.BRAIN_BLOCKED_PROBE_EVERY || 12),
   maxBoost: 2, // never more than 2x the base opportunities per cycle
 };
 
@@ -61,6 +63,28 @@ class AgentBrain {
   }
 
   /**
+   * Self-diagnosis: reads the causes recorded on the most recent task_failed events of a connector.
+   * A streak of PERMANENT causes (auth / config) means retrying only burns tokens until a human fixes
+   * the credential, so the connector is blocked (probed rarely). QA failures mean weak drafts, not a
+   * dead connector, and never block it.
+   * @returns {{ blocked: boolean, kind?: string, streak?: number, advice?: string }}
+   */
+  diagnose(connector) {
+    const evs = ((this.economics && this.economics.events) || []).filter((e) => e.connector === connector && (e.type === "task_failed" || e.type === "task_completed"));
+    const recent = evs.slice(-this.cfg.failStreak * 2);
+    let streak = 0, kind = null;
+    for (let i = recent.length - 1; i >= 0; i--) {
+      const e = recent[i];
+      if (e.type !== "task_failed" || !e.failureKind || !["auth", "config"].includes(e.failureKind)) break;
+      if (kind && e.failureKind !== kind) break;
+      kind = e.failureKind; streak++;
+    }
+    if (streak < this.cfg.failStreak) return { blocked: false };
+    const advice = kind === "auth" ? "credential rejected (401/403): renew the API key/token in Render env" : "connector not configured/supported: set its env vars or disable it";
+    return { blocked: true, kind, streak, advice };
+  }
+
+  /**
    * Decides what the pipeline does with `strategy` this cycle.
    * @returns {{ run: boolean, maxOpportunities: number, minExpectedValue: number, mode: string, reason: string, realizationRate: number }}
    */
@@ -74,6 +98,11 @@ class AgentBrain {
     // Reputation/social strategies earn no money by design: ROI throttling does not apply to them.
     if (strategy.reputationOnly || !this.economics) return done({ ...base, run: true, mode: "reputation", reason: "not revenue-judged" });
 
+    const dx = this.diagnose(connector);
+    if (dx.blocked) {
+      if (n % this.cfg.blockedProbeEvery === 1) return done({ ...base, run: true, maxOpportunities: 1, mode: "probe", reason: `blocked (${dx.kind} x${dx.streak}) — occasional probe: ${dx.advice}` });
+      return done({ ...base, run: false, maxOpportunities: 0, mode: "blocked", reason: `${dx.kind} failed ${dx.streak}x in a row — ${dx.advice}` });
+    }
     const p = this._perf(connector);
     // Bid-style connectors deliver nothing until a bid is accepted: judge them on attempts/wins/payments.
     const st = (this.learning && this.learning.connectorStats && this.learning.connectorStats[connector]) || { attempts: 0, wins: 0 };
@@ -117,6 +146,7 @@ class AgentBrain {
         profitUsd: p.profitUsd,
         realizationRate: this.realizationRate(c),
         tokensPerPaidUsd: p.paidUsd > 0 ? Math.round(p.tokens / p.paidUsd) : null,
+        diagnosis: this.diagnose(c),
         lastDecision: this._lastPlan.get(c) || null,
       };
     }
