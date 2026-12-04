@@ -155,7 +155,7 @@ class MarketplacePipeline {
   _reviveDefectDeaths() {
     if (this._revived || !this.learning || !this.learning.reviveWhere) return;
     this._revived = true;
-    const n = this.learning.reviveWhere(/Comment too long/i);
+    const n = this.learning.reviveWhere(/Comment too long|\/apply failed: 404/i);
     if (n) console.log(`[learning] revived ${n} listing(s) that had been retired by the old draft-length bug.`);
   }
 
