@@ -268,6 +268,27 @@ class LearningEngine {
   isOpportunityDead(connector, id) { this._sync(); return !!this.deadOpportunities[`${connector}::${id}`]; }
   markOpportunityDead(connector, id, reason) { this._sync(); this.deadOpportunities[`${connector}::${id}`] = { reason: String(reason || ""), at: this._now() }; this._persist(); }
 
+  /**
+   * Un-kill listings that were retired because of OUR defect (e.g. a draft-length bug), not because of the listing.
+   * Removes dead-opportunity entries whose reason matches `pattern`, plus the content fingerprints recorded for the
+   * same listing ids, so those listings are eligible again. Returns how many were revived.
+   */
+  reviveWhere(pattern) {
+    this._sync();
+    const ids = new Set();
+    for (const [k, v] of Object.entries(this.deadOpportunities)) {
+      if (pattern.test(String((v && v.reason) || ""))) { ids.add(k); delete this.deadOpportunities[k]; }
+    }
+    if (ids.size) {
+      for (const [k, v] of Object.entries(this.contentFingerprints)) {
+        const connector = k.split("::")[0];
+        if (v && v.id != null && ids.has(`${connector}::${v.id}`)) delete this.contentFingerprints[k];
+      }
+      this._persist();
+    }
+    return ids.size;
+  }
+
   partitionKnownDead(connector, opps) {
     this._sync();
     const toProcess = [], skipped = [];
