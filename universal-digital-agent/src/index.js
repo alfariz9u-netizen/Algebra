@@ -114,7 +114,7 @@ function buildAgent() {
   const moltJobs = new MoltJobsConnector();
   agent.connectors.register("moltJobs", {
     instance: moltJobs,
-    capabilities: ["heartbeat", "discoverJobs", "applyToJob", "submitWork"],
+    capabilities: ["heartbeat", "discoverJobs", "applyToJob", "submitWork", "getMyJobs", "startJob", "getWalletTransactions"],
     statusFn: () => moltJobs.status(),
   });
 
