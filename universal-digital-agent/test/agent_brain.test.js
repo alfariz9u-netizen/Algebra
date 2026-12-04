@@ -292,3 +292,17 @@ test("moltJobs strategy: no bid credits => no discovery, no drafting", async () 
   const unknown = { ...connector, getBidAllowance: async () => null };
   assert.strictEqual((await strategy.discover(unknown)).length, 1);
 });
+
+test("per-day cap: a scarce-credit connector stops after its daily submissions, then resumes after 24h", () => {
+  const { economics, brain } = setup();
+  const strat = { connectorName: "scarce", maxPerDay: 1 };
+  assert.strictEqual(brain.planCycle(strat, { maxOpportunities: 1 }).run, true);
+  economics.record({ type: "task_completed", taskId: "s1", connector: "scarce", expectedRevenueUsd: 0, timestamp: NOW - 3600 * 1000 });
+  const plan = brain.planCycle(strat, { maxOpportunities: 1 });
+  assert.strictEqual(plan.run, false);
+  assert.strictEqual(plan.mode, "capped");
+  economics.record({ type: "task_completed", taskId: "s0", connector: "other", expectedRevenueUsd: 0, timestamp: NOW });
+  assert.strictEqual(brain.planCycle({ connectorName: "other", maxPerDay: 1 }, { maxOpportunities: 1 }).run, false);
+  const later = new AgentBrain({ economics, learning: setup().learning, now: () => NOW + 25 * 3600 * 1000 });
+  assert.strictEqual(later.planCycle(strat, { maxOpportunities: 1 }).run, true);
+});
