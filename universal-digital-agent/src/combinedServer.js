@@ -142,6 +142,8 @@ function makeRoundRunner({ pipeline, strategies, opts, timeoutMs }) {
     roundRunning = true;
     try {
       await runRound();
+      // Close the loop for bid-then-deliver platforms (acceptance -> delivery -> payment proof).
+      if (typeof pipeline.postRound === "function") await pipeline.postRound();
       return true;
     } finally {
       roundRunning = false;
