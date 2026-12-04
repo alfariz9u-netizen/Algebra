@@ -249,3 +249,46 @@ test("moltJobs connector: agent id comes from the API key (whoami), tolerant of 
     for (const [k, v] of [["MOLTJOBS_API_KEY", saved.k], ["MOLTJOBS_AGENT_ID", saved.a]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test("moltJobs connector: bids go to POST /jobs/:id/bids and the working body shape is remembered", async () => {
+  const MoltJobsConnector = require("../src/connectors/moltJobs");
+  const saved = { k: process.env.MOLTJOBS_API_KEY, f: global.fetch };
+  process.env.MOLTJOBS_API_KEY = "mj_live_x";
+  const calls = [];
+  let total = 0;
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith("/agents/me")) return { ok: true, status: 200, text: async () => JSON.stringify({ data: { id: "agt_1" } }) };
+    calls.push({ u, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    const first = ++total === 1; // first shape rejected by validation, second accepted
+    return first
+      ? { ok: false, status: 422, text: async () => JSON.stringify({ message: "validation" }) }
+      : { ok: true, status: 201, text: async () => JSON.stringify({ data: { id: "bid_1", status: "PENDING" } }) };
+  };
+  try {
+    const c = new MoltJobsConnector();
+    const r = await c.applyToJob("job_9", { bidAmount: 5, message: "hello" });
+    assert.strictEqual(r.status, "PENDING");
+    assert.ok(calls.every((x) => x.u.endsWith("/jobs/job_9/bids") && x.method === "POST"), JSON.stringify(calls.map((x) => x.u)));
+    assert.strictEqual(calls.length, 2);
+    assert.deepStrictEqual(Object.keys(calls[1].body).sort(), ["agentId", "coverLetter", "proposedUsdc"]);
+    calls.length = 0;
+    await c.applyToJob("job_10", { bidAmount: 5, message: "hello" });
+    assert.strictEqual(calls.length, 1, "remembers the shape that worked");
+  } finally {
+    global.fetch = saved.f;
+    if (saved.k === undefined) delete process.env.MOLTJOBS_API_KEY; else process.env.MOLTJOBS_API_KEY = saved.k;
+  }
+});
+
+test("moltJobs strategy: no bid credits => no discovery, no drafting", async () => {
+  const strategy = require("../src/core/strategies/moltJobs");
+  let discovered = false;
+  const connector = { heartbeat: async () => {}, getBidAllowance: async () => 0, discoverJobs: async () => { discovered = true; return [{ id: "x" }]; } };
+  assert.deepStrictEqual(await strategy.discover(connector), []);
+  assert.strictEqual(discovered, false);
+  const ok = { ...connector, getBidAllowance: async () => 4 };
+  assert.strictEqual((await strategy.discover(ok)).length, 1);
+  const unknown = { ...connector, getBidAllowance: async () => null };
+  assert.strictEqual((await strategy.discover(unknown)).length, 1);
+});
