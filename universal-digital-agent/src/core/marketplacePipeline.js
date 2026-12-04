@@ -151,7 +151,16 @@ class MarketplacePipeline {
     }
   }
 
+  /** Once per process: free listings that an old defect of ours (draft too long for QA) wrongly retired. */
+  _reviveDefectDeaths() {
+    if (this._revived || !this.learning || !this.learning.reviveWhere) return;
+    this._revived = true;
+    const n = this.learning.reviveWhere(/Comment too long/i);
+    if (n) console.log(`[learning] revived ${n} listing(s) that had been retired by the old draft-length bug.`);
+  }
+
   async runCycle(strategy, { minExpectedValue = 0, maxOpportunities = 1 } = {}) {
+    this._reviveDefectDeaths();
     const discoverApproval = this._checkApproval(strategy.discoverPermission);
     if (discoverApproval.needsApproval) {
       return { status: "pending_human_approval", stage: "discover", riskLevel: discoverApproval.riskLevel };
