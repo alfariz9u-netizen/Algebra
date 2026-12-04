@@ -98,6 +98,14 @@ class AgentBrain {
     // Reputation/social strategies earn no money by design: ROI throttling does not apply to them.
     if (strategy.reputationOnly || !this.economics) return done({ ...base, run: true, mode: "reputation", reason: "not revenue-judged" });
 
+    // Scarce-credit platforms (e.g. 10 free bids/month): a per-day ceiling so a 30-minute scheduler cannot burn the
+    // whole quota in hours. The pipeline already ranks by expected value, so the day's bid goes to the best listing.
+    const cap = Number(strategy.maxPerDay);
+    if (cap > 0 && this.economics && Array.isArray(this.economics.events)) {
+      const since = this._now() - 24 * 60 * 60 * 1000;
+      const used = this.economics.events.filter((e) => e.type === "task_completed" && e.connector === connector && Number(e.timestamp) >= since).length;
+      if (used >= cap) return done({ ...base, run: false, maxOpportunities: 0, mode: "capped", reason: `${used}/${cap} submissions in the last 24h — saving scarce credits` });
+    }
     const dx = this.diagnose(connector);
     if (dx.blocked) {
       if (n % this.cfg.blockedProbeEvery === 1) return done({ ...base, run: true, maxOpportunities: 1, mode: "probe", reason: `blocked (${dx.kind} x${dx.streak}) — occasional probe: ${dx.advice}` });
