@@ -14,6 +14,8 @@
  */
 const moltJobsStrategy = {
   connectorName: "moltJobs",
+  // 10 free bids/month: at most this many per rolling 24h (raise with MOLTJOBS_MAX_BIDS_PER_DAY once credits are bought).
+  maxPerDay: Number(process.env.MOLTJOBS_MAX_BIDS_PER_DAY || 1),
 
   discoverOperation: "discoverJobs",
   discoverPermission: "READ_PUBLIC_WEB",
