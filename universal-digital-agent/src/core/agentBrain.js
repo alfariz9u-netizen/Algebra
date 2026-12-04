@@ -160,6 +160,7 @@ class AgentBrain {
     }
     return {
       connectors: out,
+      reputation: this.learning && this.learning.reputationReport ? this.learning.reputationReport() : null,
       overdueExpectedUsd: this.economics ? this.economics.overdueExpectedUsd({ now: this._now() }) : 0,
       note: "Profit counts only confirmed payments. 'expected' is an advertised reward and is never income.",
     };
