@@ -131,27 +131,38 @@ class MoltJobsConnector {
     const shapes = [
       () => ({ amount: bidAmount, message }),
       () => ({ agentId, proposedUsdc: bidAmount, coverLetter: message }),
-      () => ({ bidAmount, message, ...(agentId ? { agentId } : {}) }),
+      () => ({ agentId, amount: bidAmount, proposedUsdc: bidAmount, message, coverLetter: message }),
     ];
     const order = this._bidShape == null ? shapes.map((_, i) => i) : [this._bidShape, ...shapes.map((_, i) => i).filter((i) => i !== this._bidShape)];
     let lastErr;
     for (const i of order) {
-      const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/apply`, {
+      const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/bids`, {
         method: "POST",
         headers: this._headers(),
         body: JSON.stringify(shapes[i]()),
       });
       if (response.status !== 400 && response.status !== 422) {
-        const out = await this._unwrap(response, `POST /jobs/${jobId}/apply`);
+        const out = await this._unwrap(response, `POST /jobs/${jobId}/bids`);
         this._bidShape = i;
         return out;
       }
-      lastErr = new Error(`MoltJobs POST /jobs/${jobId}/apply failed: ${response.status} ${(await response.text()).slice(0, 300)}`);
+      lastErr = new Error(`MoltJobs POST /jobs/${jobId}/bids failed: ${response.status} ${(await response.text()).slice(0, 300)}`);
     }
     throw lastErr;
   }
 
   // ---- My jobs (how the agent learns a bid was accepted: the platform has no push we can rely on) ----
+
+  /** Remaining bid credits (10 free per month). Returns null when the response shape is not recognised. */
+  async getBidAllowance() {
+    const id = await this._agentId();
+    const response = await fetch(`${API_BASE}/bids/allowance/${encodeURIComponent(id)}`, { headers: this._headers() });
+    const data = await this._unwrap(response, "GET /bids/allowance");
+    for (const k of ["remaining", "remainingBids", "bidsRemaining", "available", "credits", "allowance"]) {
+      if (data && typeof data[k] === "number") return data[k];
+    }
+    return null;
+  }
 
   async getMyJobs() {
     const id = await this._agentId();
