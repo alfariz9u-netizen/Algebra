@@ -349,6 +349,144 @@ class MarketplacePipeline {
     }
   }
 
+  /**
+   * Runs after each scheduler round: closes the loop for platforms where a bid is only the START
+   * (bid -> accepted -> deliver -> paid). Each step is independent and never throws into the scheduler.
+   */
+  async postRound() {
+    const out = {};
+    try { out.moltJobsDelivery = await this.deliverAssignedMoltJobs(); } catch (e) { out.moltJobsDelivery = { status: "error", error: e.message }; console.error(`[moltJobs] delivery step failed: ${e.message}`); }
+    try { out.moltJobsPayments = await this.reconcileMoltJobsPayments(); } catch (e) { out.moltJobsPayments = { status: "error", error: e.message }; console.error(`[moltJobs] payment reconcile failed: ${e.message}`); }
+    return out;
+  }
+
+  /**
+   * MoltJobs: a job only reaches us when the poster accepted our bid (status ASSIGNED / IN_PROGRESS).
+   * We then do the real work, submit it, and record task_completed with the escrowed budget as EXPECTED
+   * revenue only — income is recorded later by reconcileMoltJobsPayments() from proof of payment.
+   */
+  async deliverAssignedMoltJobs({ maxJobs = 1 } = {}) {
+    const name = "moltJobs";
+    if (this.agent.connectors.status(name) !== "CONNECTED") return { status: "skipped", reason: "not connected" };
+    if (this.learning) {
+      const c = this.learning.checkCircuit(name, "getMyJobs");
+      if (c.open) return { status: "skipped_circuit_open", kind: c.kind };
+    }
+    const approval = this._checkApproval("READ_PUBLIC_WEB");
+    if (approval.needsApproval) return { status: "pending_human_approval", stage: "list_my_jobs" };
+
+    let jobs;
+    try {
+      jobs = await this.agent.callConnector(name, "getMyJobs", "READ_PUBLIC_WEB", () => this.agent.connectors.get(name).getMyJobs());
+      if (this.learning) this.learning.recordSuccess(name, "getMyJobs");
+    } catch (err) {
+      if (this.learning) this.learning.recordFailure(name, "getMyJobs", err);
+      throw err;
+    }
+
+    const active = jobs.filter((j) => ["ASSIGNED", "IN_PROGRESS"].includes(String(j.status || "").toUpperCase()) && (j.id || j.jobId));
+    const results = [];
+    for (const j of active) {
+      if (results.length >= maxJobs) break;
+      const jobId = j.id || j.jobId;
+      if (this.learning && this.learning.isOpportunityDead(name, `deliver-${jobId}`)) continue; // already tried: never loop on one job
+      if (this.learning && this.learning.recordWin && !this.learning.isOpportunityDead(name, `won-${jobId}`)) {
+        this.learning.recordWin(name); // the platform accepted our bid: a real win, counted once per job
+        this.learning.markOpportunityDead(name, `won-${jobId}`, "win counted");
+      }
+      results.push(await this._deliverOneMoltJob(name, jobId));
+    }
+    return { status: "completed", myJobs: jobs.length, assigned: active.length, results };
+  }
+
+  async _deliverOneMoltJob(name, jobId) {
+    const connector = () => this.agent.connectors.get(name);
+    const job = await this.agent.callConnector(name, "getMyJobs", "READ_PUBLIC_WEB", () => connector().getJob(jobId));
+    const budget = Number(job.budgetUsdc ?? job.budget_usdc ?? job.budget ?? job.reward ?? 0) || 0;
+    const task = {
+      id: `moltjobs-deliver-${jobId}`,
+      deferEconomics: true,
+      rewardUsd: budget,
+      type: "documentProcessing",
+      input: { spec: job.description, topic: job.title, content: job.description },
+      untrustedContent: job.description,
+      untrustedSource: "moltjobs-job-brief",
+      sourceConnector: name,
+    };
+    const retire = (why) => this.learning && this.learning.markOpportunityDead(name, `deliver-${jobId}`, why);
+
+    const outcome = await this.agent.processTask(task);
+    if (outcome.status === "pending_human_approval") return { jobId, outcome, submission: { status: "pending_human_approval", riskLevel: outcome.riskLevel } };
+    if (outcome.status !== "success") {
+      this._recordFailure(name, task.id, `verification/QA failed: ${outcome.reason || "unknown"}`, "qa");
+      retire(`QA failed: ${outcome.reason || "unknown"}`);
+      return { jobId, outcome };
+    }
+    const submitApproval = this._checkApproval("SUBMIT_TASK");
+    if (submitApproval.needsApproval) return { jobId, outcome, submission: { status: "pending_human_approval", riskLevel: submitApproval.riskLevel } };
+
+    try {
+      try { await this.agent.callConnector(name, "startJob", "SUBMIT_TASK", () => connector().startJob(jobId)); } catch { /* already started is fine */ }
+      const submission = await this.agent.callConnector(name, "submitWork", "SUBMIT_TASK", () => connector().submitWork(jobId, { outputData: outcome.output }));
+      retire("delivered");
+      if (this.learning) this.learning.recordSuccess(name, "submitWork");
+      this.agent.economics.record({
+        type: "task_completed",
+        taskId: task.id,
+        connector: name,
+        model: outcome.meta?.model,
+        tokenUsage: outcome.meta?.tokenUsage || 0,
+        revenueUsd: 0, // money is recorded only by recordPayment()
+        expectedRevenueUsd: budget,
+        costUsd: outcome.meta?.costUsd ?? 0,
+      });
+      return { jobId, outcome, submission };
+    } catch (err) {
+      this._recordFailure(name, task.id, err);
+      if (this.learning) { this.learning.recordFailure(name, "submitWork", err); }
+      retire(err.message);
+      return { jobId, outcome, submissionError: err.message };
+    }
+  }
+
+  /**
+   * Turns MoltJobs wallet credits into income ONLY with proof: the credit must reference a job we delivered AND
+   * carry an on-chain transaction hash. Credits without a hash or for unknown jobs are reported, never counted.
+   */
+  async reconcileMoltJobsPayments() {
+    const name = "moltJobs";
+    if (this.agent.connectors.status(name) !== "CONNECTED") return { status: "skipped", reason: "not connected" };
+    if (this.learning && this.learning.checkCircuit(name, "getWalletTransactions").open) return { status: "skipped_circuit_open" };
+    // Nothing delivered yet -> nothing can be paid; do not even call the API.
+    const delivered = new Set((this.agent.economics.events || []).filter((e) => e.type === "task_completed" && e.connector === name).map((e) => e.taskId));
+    if (delivered.size === 0) return { status: "nothing_delivered" };
+
+    let txs;
+    try {
+      txs = await this.agent.callConnector(name, "getWalletTransactions", "READ_PUBLIC_WEB", () => this.agent.connectors.get(name).getWalletTransactions());
+      if (this.learning) this.learning.recordSuccess(name, "getWalletTransactions");
+    } catch (err) {
+      if (this.learning) this.learning.recordFailure(name, "getWalletTransactions", err);
+      throw err;
+    }
+    const recorded = [], unproven = [], ignored = [];
+    for (const tx of txs) {
+      const kind = String(tx.type ?? tx.kind ?? tx.direction ?? "").toLowerCase();
+      const isCredit = /credit|release|payout|earn|incoming|received|deposit/.test(kind) && !/debit|withdraw|outgoing|fee/.test(kind);
+      const amountUsd = Number(tx.amountUsdc ?? tx.amount_usdc ?? tx.amountUsd ?? tx.amount);
+      const jobId = tx.jobId ?? tx.job_id ?? tx.reference ?? tx.metadata?.jobId;
+      const txHash = tx.txHash ?? tx.transactionHash ?? tx.tx_hash ?? tx.onchainTxHash ?? tx.hash;
+      const taskId = jobId ? `moltjobs-deliver-${jobId}` : null;
+      if (!isCredit || !(amountUsd > 0) || amountUsd > 1e5 || !taskId || !delivered.has(taskId)) { ignored.push(tx.id || txHash || null); continue; }
+      if (!txHash) { unproven.push({ jobId, amountUsd }); continue; }
+      const r = this.agent.economics.recordPayment({ taskId, amountUsd, txSignature: String(txHash), network: "base", token: "usdc", from: tx.from || null, connector: name });
+      if (!r.duplicate) recorded.push({ jobId, amountUsd, txHash });
+    }
+    if (recorded.length) console.log(`[moltJobs] recorded ${recorded.length} confirmed payment(s): ${recorded.map((r) => `$${r.amountUsd}`).join(", ")}`);
+    if (unproven.length) console.warn(`[moltJobs] ${unproven.length} credit(s) without an on-chain tx hash — NOT counted as income until proven.`);
+    return { status: "completed", recorded: recorded.length, unproven: unproven.length, ignored: ignored.length };
+  }
+
   async deliverAcceptedMoltMarketJobs({ maxJobs = 1 } = {}) {
     const connectorName = "moltMarket";
     const discoverApproval = this._checkApproval("READ_PUBLIC_WEB");
