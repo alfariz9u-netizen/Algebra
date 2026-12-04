@@ -153,7 +153,7 @@ const CAPABILITIES = {
     riskLevel: "MEDIUM",
     tier: "default",
     systemPrompt: "You are the communication capability. No spam, no fake identities, no impersonation, no manipulation. Disclose AI identity where platform rules require it.",
-    buildUserPrompt: (task) => `Context: ${task.input?.context || "unspecified"}\nGoal: ${task.input?.goal || "reply professionally"}`,
+    buildUserPrompt: (task) => `Context: ${task.input?.context || "unspecified"}\nGoal: ${task.input?.goal || "reply professionally"}\nHARD LIMIT: the whole reply must be under 1000 characters, plain text, no markdown headings or lists of more than 5 items. Output only the message itself.`,
   }),
 
   agentDiscovery: def({
