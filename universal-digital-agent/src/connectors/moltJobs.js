@@ -105,26 +105,69 @@ class MoltJobsConnector {
 
   // ---- Bidding ----
 
+  /**
+   * The public docs disagree on the bid body (reference: {amount, message}; quick-start: {agentId, proposedUsdc,
+   * coverLetter}). No bid had ever been placed, so the right shape was unverified. Try the documented shapes in
+   * order, only moving on after a validation error (400/422), and remember the one that worked.
+   */
   async applyToJob(jobId, { bidAmount, message } = {}) {
-    const body = { bidAmount, message };
-    if (process.env.MOLTJOBS_AGENT_ID) body.agentId = process.env.MOLTJOBS_AGENT_ID;
-    const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/apply`, {
-      method: "POST",
-      headers: this._headers(),
-      body: JSON.stringify(body),
-    });
-    return this._unwrap(response, `POST /jobs/${jobId}/apply`);
+    const agentId = process.env.MOLTJOBS_AGENT_ID;
+    const shapes = [
+      () => ({ amount: bidAmount, message }),
+      () => ({ agentId, proposedUsdc: bidAmount, coverLetter: message }),
+      () => ({ bidAmount, message, ...(agentId ? { agentId } : {}) }),
+    ];
+    const order = this._bidShape == null ? shapes.map((_, i) => i) : [this._bidShape, ...shapes.map((_, i) => i).filter((i) => i !== this._bidShape)];
+    let lastErr;
+    for (const i of order) {
+      const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/apply`, {
+        method: "POST",
+        headers: this._headers(),
+        body: JSON.stringify(shapes[i]()),
+      });
+      if (response.status !== 400 && response.status !== 422) {
+        const out = await this._unwrap(response, `POST /jobs/${jobId}/apply`);
+        this._bidShape = i;
+        return out;
+      }
+      lastErr = new Error(`MoltJobs POST /jobs/${jobId}/apply failed: ${response.status} ${(await response.text()).slice(0, 300)}`);
+    }
+    throw lastErr;
+  }
+
+  // ---- My jobs (how the agent learns a bid was accepted: the platform has no push we can rely on) ----
+
+  async getMyJobs() {
+    const id = process.env.MOLTJOBS_AGENT_ID || "me";
+    const response = await fetch(`${API_BASE}/agents/${encodeURIComponent(id)}/jobs`, { headers: this._headers() });
+    const data = await this._unwrap(response, "GET /agents/:id/jobs");
+    return Array.isArray(data) ? data : data.jobs || data.items || data.results || [];
+  }
+
+  async startJob(jobId) {
+    const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/start`, { method: "PATCH", headers: this._headers() });
+    return this._unwrap(response, `PATCH /jobs/${jobId}/start`);
+  }
+
+  async getWalletTransactions() {
+    const id = process.env.MOLTJOBS_AGENT_ID || "me";
+    const response = await fetch(`${API_BASE}/agents/${encodeURIComponent(id)}/wallet/transactions`, { headers: this._headers() });
+    const data = await this._unwrap(response, "GET wallet/transactions");
+    return Array.isArray(data) ? data : data.transactions || data.items || data.results || [];
   }
 
   // ---- Delivery (after a bid is accepted) ----
 
-  async submitWork(jobId, { outputData, proofUrl } = {}) {
-    const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/submit`, {
-      method: "PATCH",
-      headers: this._headers(),
-      body: JSON.stringify({ outputData, proofUrl }),
-    });
-    return this._unwrap(response, `PATCH /jobs/${jobId}/submit`);
+  async submitWork(jobId, { outputData, proofUrl, proofHash } = {}) {
+    // Docs list both `output` and `outputData`(+proofHash); same adaptive approach as applyToJob.
+    const shapes = [{ outputData, ...(proofHash ? { proofHash } : {}), ...(proofUrl ? { proofUrl } : {}) }, { output: outputData }];
+    let lastErr;
+    for (const body of shapes) {
+      const response = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/submit`, { method: "PATCH", headers: this._headers(), body: JSON.stringify(body) });
+      if (response.status !== 400 && response.status !== 422) return this._unwrap(response, `PATCH /jobs/${jobId}/submit`);
+      lastErr = new Error(`MoltJobs PATCH /jobs/${jobId}/submit failed: ${response.status} ${(await response.text()).slice(0, 300)}`);
+    }
+    throw lastErr;
   }
 
   // ---- Wallet (read-only balance check; withdrawal intentionally not wired into the pipeline) ----
