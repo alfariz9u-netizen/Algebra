@@ -214,3 +214,38 @@ test("communication prompt carries a hard length limit below the QA ceiling", ()
   const prompt = CAPABILITIES.communication.buildUserPrompt({ input: { context: "c", goal: "g" } });
   assert.match(prompt, /under 1000 characters/);
 });
+
+test("listings retired by our own draft-length bug are revived; genuine dead ones stay dead", () => {
+  const { learning } = setup();
+  learning.markOpportunityDead("moltJobs", "a", "verification/QA failed: QA: Comment too long (>1500 chars).");
+  learning.markContentSeen("moltJobs", "Summarise this long document please", "a");
+  learning.markOpportunityDead("moltJobs", "b", "404 not found");
+  assert.strictEqual(learning.reviveWhere(/Comment too long/i), 1);
+  assert.strictEqual(learning.isOpportunityDead("moltJobs", "a"), false);
+  assert.strictEqual(learning.isContentSeen("moltJobs", "Summarise this long document please"), false);
+  assert.strictEqual(learning.isOpportunityDead("moltJobs", "b"), true);
+});
+
+test("moltJobs connector: agent id comes from the API key (whoami), tolerant of a bad MOLTJOBS_AGENT_ID", async () => {
+  const MoltJobsConnector = require("../src/connectors/moltJobs");
+  const saved = { k: process.env.MOLTJOBS_API_KEY, a: process.env.MOLTJOBS_AGENT_ID, f: global.fetch };
+  process.env.MOLTJOBS_API_KEY = "mj_live_x\n";
+  process.env.MOLTJOBS_AGENT_ID = "universal-agent\n";
+  const urls = [];
+  global.fetch = async (url, init) => {
+    urls.push(String(url));
+    const body = String(url).endsWith("/agents/me") ? { data: { id: "agt_123" } } : { data: [] };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  };
+  try {
+    const c = new MoltJobsConnector();
+    await c.getMyJobs();
+    await c.heartbeat();
+    assert.ok(urls.some((u) => u.endsWith("/agents/agt_123/jobs")), urls.join(","));
+    assert.ok(urls.some((u) => u.endsWith("/agents/agt_123/heartbeat")), urls.join(","));
+    assert.ok(!urls.some((u) => u.includes("%0A")), "no newline in any URL");
+  } finally {
+    global.fetch = saved.f;
+    for (const [k, v] of [["MOLTJOBS_API_KEY", saved.k], ["MOLTJOBS_AGENT_ID", saved.a]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
