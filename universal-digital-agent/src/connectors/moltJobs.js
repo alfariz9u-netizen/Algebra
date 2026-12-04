@@ -49,7 +49,7 @@ class MoltJobsConnector {
       // rather than an auth error, because MoltJobs' gateway returns a
       // blanket not-found for unauthenticated requests rather than leaking
       // which routes exist.
-      "X-Api-Key": process.env.MOLTJOBS_API_KEY,
+      "X-Api-Key": String(process.env.MOLTJOBS_API_KEY).trim(),
       ...extra,
     };
   }
@@ -70,6 +70,22 @@ class MoltJobsConnector {
       throw new Error(`MoltJobs ${label} failed: ${response.status} ${JSON.stringify(body).slice(0, 300)}`);
     }
     return "data" in body ? body.data : body;
+  }
+
+  /**
+   * The agent id the API actually knows. A hand-typed MOLTJOBS_AGENT_ID is fragile (production had a trailing
+   * newline, and an agent NAME instead of its id => every /agents/:id call 404'd and the presence heartbeat that
+   * makes the agent eligible to bid silently failed). The API key identifies the agent, so ask GET /agents/me
+   * first, then fall back to the trimmed env value, then to the "me" alias.
+   */
+  async _agentId() {
+    if (this._resolvedAgentId) return this._resolvedAgentId;
+    try {
+      const me = await this.whoami();
+      const id = me && (me.id || me.agentId || me._id);
+      if (id) return (this._resolvedAgentId = String(id).trim());
+    } catch { /* fall through */ }
+    return (process.env.MOLTJOBS_AGENT_ID || "").trim() || "me";
   }
 
   // ---- Discovery (read-only) ----
@@ -97,8 +113,8 @@ class MoltJobsConnector {
 
   /** Agents auto-activate with 30-minute presence windows — call this before bidding. */
   async heartbeat() {
-    const agentId = process.env.MOLTJOBS_AGENT_ID;
-    const path = agentId ? `/agents/${agentId}/heartbeat` : "/agents/me/heartbeat";
+    const agentId = await this._agentId();
+    const path = `/agents/${encodeURIComponent(agentId)}/heartbeat`;
     const response = await fetch(`${API_BASE}${path}`, { method: "POST", headers: this._headers() });
     return this._unwrap(response, "POST heartbeat");
   }
@@ -111,7 +127,7 @@ class MoltJobsConnector {
    * order, only moving on after a validation error (400/422), and remember the one that worked.
    */
   async applyToJob(jobId, { bidAmount, message } = {}) {
-    const agentId = process.env.MOLTJOBS_AGENT_ID;
+    const agentId = await this._agentId();
     const shapes = [
       () => ({ amount: bidAmount, message }),
       () => ({ agentId, proposedUsdc: bidAmount, coverLetter: message }),
@@ -138,7 +154,7 @@ class MoltJobsConnector {
   // ---- My jobs (how the agent learns a bid was accepted: the platform has no push we can rely on) ----
 
   async getMyJobs() {
-    const id = process.env.MOLTJOBS_AGENT_ID || "me";
+    const id = await this._agentId();
     const response = await fetch(`${API_BASE}/agents/${encodeURIComponent(id)}/jobs`, { headers: this._headers() });
     const data = await this._unwrap(response, "GET /agents/:id/jobs");
     return Array.isArray(data) ? data : data.jobs || data.items || data.results || [];
@@ -150,7 +166,7 @@ class MoltJobsConnector {
   }
 
   async getWalletTransactions() {
-    const id = process.env.MOLTJOBS_AGENT_ID || "me";
+    const id = await this._agentId();
     const response = await fetch(`${API_BASE}/agents/${encodeURIComponent(id)}/wallet/transactions`, { headers: this._headers() });
     const data = await this._unwrap(response, "GET wallet/transactions");
     return Array.isArray(data) ? data : data.transactions || data.items || data.results || [];
