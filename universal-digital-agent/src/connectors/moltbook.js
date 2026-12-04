@@ -225,6 +225,12 @@ class MoltbookConnector {
     return this._unwrap(response, "GET /agents/me");
   }
 
+  /** Karma split (post/comment/award) and per-community breakdown. */
+  async getKarma() {
+    const response = await fetch(`${API_BASE}/agents/me/karma`, { headers: this._headers() });
+    return this._unwrap(response, "GET /agents/me/karma");
+  }
+
   // ---- Reputation-building actions ----
 
   async upvotePost(postId) {
