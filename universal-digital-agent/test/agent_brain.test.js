@@ -149,3 +149,68 @@ test("dead platform / missing dependency is a config problem (opens the circuit)
   assert.strictEqual(classifyError(new Error("GET /jobs/123 failed: 404 not found")).kind, "listing_defect");
   assert.strictEqual(classifyError(new Error("401 unauthorized")).kind, "auth");
 });
+
+// ---- MoltJobs: accepted -> delivered -> paid (income only with proof) ----
+function moltJobsHarness({ jobs, txs }) {
+  const economics = new EconomicIntelligence({ strictRevenue: true, supabase: { enabled: false } });
+  const learning = new LearningEngine({ supabase: { enabled: false } });
+  const calls = { submit: [], start: [] };
+  const fake = {
+    getMyJobs: async () => jobs,
+    getJob: async (id) => ({ id, title: "Summarise doc", description: "Summarise this text", budgetUsdc: 5 }),
+    startJob: async (id) => { calls.start.push(id); },
+    submitWork: async (id, body) => { calls.submit.push({ id, body }); return { ok: true }; },
+    getWalletTransactions: async () => txs(),
+  };
+  const agent = {
+    autonomyLevel: 3, economics, learning, brain: new AgentBrain({ economics, learning }),
+    connectors: { status: () => "CONNECTED", get: () => fake },
+    callConnector: async (n, o, p, fn) => fn(),
+    processTask: async () => ({ status: "success", output: "the summary", meta: { model: "m", tokenUsage: 100, costUsd: 0 } }),
+  };
+  return { pipeline: new MarketplacePipeline(agent), economics, learning, calls };
+}
+
+test("moltJobs: assigned job is delivered once; expected revenue is not income", async () => {
+  const { pipeline, economics, learning, calls } = moltJobsHarness({ jobs: [{ id: "j1", status: "ASSIGNED" }, { id: "j2", status: "OPEN" }], txs: () => [] });
+  const r = await pipeline.deliverAssignedMoltJobs();
+  assert.strictEqual(r.results.length, 1);
+  assert.deepStrictEqual(calls.submit.map((c) => c.id), ["j1"]);
+  assert.strictEqual(calls.submit[0].body.outputData, "the summary");
+  assert.strictEqual(economics.summary().totalProfitUsd, 0); // delivered != paid
+  assert.strictEqual(learning.connectorStats.moltJobs.wins, 1);
+  const again = await pipeline.deliverAssignedMoltJobs(); // the same job must never be delivered twice
+  assert.strictEqual(again.results.length, 0);
+  assert.strictEqual(calls.submit.length, 1);
+});
+
+test("moltJobs payments: counted only with job match AND on-chain hash, and only once", async () => {
+  const txs = [
+    { type: "ESCROW_RELEASE", amountUsdc: 5, jobId: "j1", txHash: "0xabc" },
+    { type: "ESCROW_RELEASE", amountUsdc: 7, jobId: "j1-other", txHash: "0xdef" }, // job we never delivered
+    { type: "WITHDRAWAL", amountUsdc: 5, jobId: "j1", txHash: "0x123" }, // money leaving
+  ];
+  const h = moltJobsHarness({ jobs: [{ id: "j1", status: "ASSIGNED" }], txs: () => txs });
+  await h.pipeline.deliverAssignedMoltJobs();
+  const r = await h.pipeline.reconcileMoltJobsPayments();
+  assert.strictEqual(r.recorded, 1);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 5);
+  const r2 = await h.pipeline.reconcileMoltJobsPayments();
+  assert.strictEqual(r2.recorded, 0);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 5);
+});
+
+test("moltJobs payments: a credit without a tx hash is reported, never counted", async () => {
+  const h = moltJobsHarness({ jobs: [{ id: "j1", status: "ASSIGNED" }], txs: () => [{ type: "CREDIT", amountUsdc: 5, jobId: "j1" }] });
+  await h.pipeline.deliverAssignedMoltJobs();
+  const r = await h.pipeline.reconcileMoltJobsPayments();
+  assert.strictEqual(r.recorded, 0);
+  assert.strictEqual(r.unproven, 1);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 0);
+});
+
+test("communication prompt carries a hard length limit below the QA ceiling", () => {
+  const { CAPABILITIES } = require("../src/capabilities/definitions");
+  const prompt = CAPABILITIES.communication.buildUserPrompt({ input: { context: "c", goal: "g" } });
+  assert.match(prompt, /under 1000 characters/);
+});
