@@ -25,6 +25,16 @@ const moltJobsStrategy = {
     } catch {
       // swallow — discovery should still work read-only either way
     }
+    // No bid credits left (10 free per month) => drafting proposals would burn tokens for nothing.
+    try {
+      const left = await connector.getBidAllowance();
+      if (typeof left === "number" && left <= 0) {
+        console.log("[moltJobs] no bid credits left this month — skipping drafting until they renew.");
+        return [];
+      }
+    } catch {
+      // unknown shape / endpoint hiccup: do not block discovery
+    }
     const data = await connector.discoverJobs({ status: "OPEN" });
     return Array.isArray(data) ? data : data.jobs || data.results || [];
   },
