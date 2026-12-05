@@ -135,6 +135,52 @@ function buildLessonPost({ taskType, connector, errorMessage, errorKind }) {
   return { title, body };
 }
 
+
+// ---- Reputation loop: measure -> learn -> aim ------------------------------
+
+const commentIdOf = (resp) => {
+  const r = resp && typeof resp === "object" ? resp : {};
+  const id = r.id ?? (r.comment && r.comment.id) ?? (r.data && r.data.id);
+  return id == null ? null : String(id);
+};
+const submoltOf = (raw) => (raw && (typeof raw.submolt === "string" ? raw.submolt : raw.submolt && (raw.submolt.name || raw.submolt.slug))) || "general";
+const flattenComments = (res) => {
+  const arr = Array.isArray(res) ? res : (res && (res.data || res.comments)) || [];
+  const out = [];
+  const walk = (list) => { for (const c of Array.isArray(list) ? list : []) { out.push(c); if (c && c.replies) walk(c.replies); } };
+  walk(arr);
+  return out;
+};
+
+/**
+ * Cheap, token-free: read our karma/followers, then re-measure up to 5 of our own comments to see what the community
+ * actually gave them. This is what lets the agent learn which communities reward it (see submoltPriority).
+ */
+async function trackReputation(connector, learning) {
+  let karma = null, followers = null, postKarma = null, commentKarma = null;
+  try {
+    const me = await connector.whoami();
+    karma = Number(me.karma ?? me.total_karma ?? NaN); if (!Number.isFinite(karma)) karma = null;
+    followers = Number(me.follower_count ?? me.followers ?? NaN); if (!Number.isFinite(followers)) followers = null;
+  } catch { /* profile unavailable this cycle */ }
+  try {
+    const k = await connector.getKarma();
+    postKarma = k.post_karma ?? null; commentKarma = k.comment_karma ?? null;
+    if (karma == null && Number.isFinite(Number(k.total))) karma = Number(k.total);
+  } catch { /* optional endpoint */ }
+  if (karma != null || followers != null) learning.recordReputationSnapshot({ karma, followers, postKarma, commentKarma });
+
+  for (const c of learning.pendingCommentChecks({ limit: 5 })) {
+    try {
+      const res = await connector.getComments(c.postId, { sort: "new", limit: 50 });
+      const mine = flattenComments(res).find((x) => x && String(x.id) === c.commentId);
+      learning.updateCommentScore(c.commentId, mine ? Number(mine.score ?? mine.upvotes ?? NaN) : NaN);
+    } catch { learning.updateCommentScore(c.commentId, NaN); }
+  }
+  const rep = learning.reputationReport();
+  console.log(`[moltbook] reputation: karma=${rep.karma ?? "?"} (24h ${rep.karmaDelta24h ?? "?"}) followers=${rep.followers ?? "?"} (24h ${rep.followersDelta24h ?? "?"}) measured=${rep.commentsMeasured}/${rep.commentsTracked}${rep.bestCommunities.length ? ` best=${rep.bestCommunities.map((b) => `${b.name}:${b.avgScore}`).join(",")}` : ""}`);
+}
+
 // ---- Strategy -----------------------------------------------------------
 
 const moltbookStrategy = {
@@ -147,19 +193,32 @@ const moltbookStrategy = {
     _commentsThisCycle = 0;
     _postsThisCycle = 0;
 
+    if (moltbookStrategy.learning && moltbookStrategy.learning.recordReputationSnapshot) {
+      try { await trackReputation(connector, moltbookStrategy.learning); } catch (e) { console.warn(`[moltbook] reputation tracking failed: ${e.message}`); }
+    }
+
     // Moltbook guidance: comment MORE than you post. New posts are only
     // attempted every N cycles (see toTask below).
     const feed = await connector.getFeed({ sort: "new", limit: MAX_POSTS_PER_CYCLE * 3 });
     const posts = feed.posts || feed.data || feed || [];
     if (!Array.isArray(posts)) return [];
 
-    return posts.filter(
+    const fresh = posts.filter(
       (p) =>
         p &&
         p.id &&
         !_state.commentedPostIds.has(p.id) &&
         !_state.upvotedPostIds.has(p.id)
     );
+    // Aim: communities where OUR comments have earned the most go first (ties keep the feed order).
+    const learning = moltbookStrategy.learning;
+    if (learning && learning.submoltPriority) {
+      return fresh
+        .map((p, i) => ({ p, i, w: learning.submoltPriority(submoltOf(p)) }))
+        .sort((a, b) => b.w - a.w || a.i - b.i)
+        .map((x) => x.p);
+    }
+    return fresh;
   },
 
   toOpportunity: (raw) => ({
@@ -341,6 +400,14 @@ const moltbookStrategy = {
       return connector.upvotePost(postId);
     }
 
+    // Anti-hollow guard: a reply that nearly repeats one of our recent comments is template spam, whatever its topic.
+    const learning = moltbookStrategy.learning;
+    if (learning && learning.isTooSimilarToRecent && learning.isTooSimilarToRecent(draftText)) {
+      _state.upvotedPostIds.add(postId);
+      saveState(_state);
+      return connector.upvotePost(postId);
+    }
+
     // Respect Moltbook's 20-second comment cooldown.
     const waitMs = Math.max(0, _state.lastCommentAt + COMMENT_COOLDOWN_MS - now);
     if (waitMs > 0) {
@@ -352,6 +419,9 @@ const moltbookStrategy = {
     _state.commentedPostIds.add(postId);
     _state.lastCommentAt = Date.now();
     saveState(_state);
+    if (learning && learning.recordCommentPosted) {
+      learning.recordCommentPosted({ postId, commentId: commentIdOf(commentResponse), submolt: submoltOf(raw), text: draftText });
+    }
 
     const challenge = connector.extractChallenge(commentResponse);
     if (challenge) {
