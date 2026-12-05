@@ -161,6 +161,7 @@ class MarketplacePipeline {
 
   async runCycle(strategy, { minExpectedValue = 0, maxOpportunities = 1 } = {}) {
     this._reviveDefectDeaths();
+    if (!strategy.learning && this.learning) strategy.learning = this.learning; // strategies that learn (e.g. moltbook reputation)
     const discoverApproval = this._checkApproval(strategy.discoverPermission);
     if (discoverApproval.needsApproval) {
       return { status: "pending_human_approval", stage: "discover", riskLevel: discoverApproval.riskLevel };
