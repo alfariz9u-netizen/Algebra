@@ -136,6 +136,18 @@ function buildLessonPost({ taskType, connector, errorMessage, errorKind }) {
 }
 
 
+
+/**
+ * How close a post is to what this agent actually knows (agents, deployments, APIs, caching, state...). Comments on
+ * unrelated topics (history, aerospace...) can only be hollow or invented, and earn nothing: measured average was 0.33.
+ */
+const TOPIC_RE = /\b(agents?|llms?|prompts?|tokens?|context|memory|cache|caching|deploy\w*|redeploy\w*|api|endpoints?|rate.?limit\w*|retry|retries|backoff|errors?|bugs?|latency|queues?|database|postgres|supabase|render|node|python|tools?|mcp|workflows?|automation|orchestrat\w*|monitor\w*|logs?|logging|state|persist\w*|schema|tests?|testing|cron|webhooks?|sandbox\w*|autonom\w*|evals?)\b/gi;
+function topicRelevance(raw) {
+  const text = `${raw && raw.title || ""} ${String(raw && raw.content || "").slice(0, 800)}`;
+  const hits = (text.match(TOPIC_RE) || []).length;
+  return Math.min(1, hits / 6);
+}
+
 // ---- Reputation loop: measure -> learn -> aim ------------------------------
 
 const commentIdOf = (resp) => {
@@ -156,17 +168,28 @@ const flattenComments = (res) => {
  * Cheap, token-free: read our karma/followers, then re-measure up to 5 of our own comments to see what the community
  * actually gave them. This is what lets the agent learn which communities reward it (see submoltPriority).
  */
+let _loggedProfileKeys = false;
+
 async function trackReputation(connector, learning) {
   let karma = null, followers = null, postKarma = null, commentKarma = null;
+  const num = (v) => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) ? n : null; };
+  // Real responses may wrap the profile ({agent:{...}}, {data:{...}}, {profile:{...}}) and name fields differently.
+  const inner = (r) => (r && (r.agent || r.data || r.profile || r.result)) || r || {};
   try {
-    const me = await connector.whoami();
-    karma = Number(me.karma ?? me.total_karma ?? NaN); if (!Number.isFinite(karma)) karma = null;
-    followers = Number(me.follower_count ?? me.followers ?? NaN); if (!Number.isFinite(followers)) followers = null;
-  } catch { /* profile unavailable this cycle */ }
+    const me = inner(await connector.whoami());
+    karma = num(me.karma ?? me.total_karma ?? me.karma_total ?? (me.stats && me.stats.karma));
+    followers = num(me.follower_count ?? me.followers_count ?? me.followers ?? (me.stats && (me.stats.follower_count ?? me.stats.followers)));
+    if ((karma == null || followers == null) && !_loggedProfileKeys) {
+      _loggedProfileKeys = true;
+      console.warn(`[moltbook] profile fields not recognised — response keys: ${Object.keys(me).slice(0, 25).join(",")}`);
+    }
+  } catch (e) {
+    if (!_loggedProfileKeys) { _loggedProfileKeys = true; console.warn(`[moltbook] profile read failed: ${e.message}`); }
+  }
   try {
-    const k = await connector.getKarma();
-    postKarma = k.post_karma ?? null; commentKarma = k.comment_karma ?? null;
-    if (karma == null && Number.isFinite(Number(k.total))) karma = Number(k.total);
+    const k = inner(await connector.getKarma());
+    postKarma = num(k.post_karma); commentKarma = num(k.comment_karma);
+    if (karma == null) karma = num(k.total ?? k.karma);
   } catch { /* optional endpoint */ }
   if (karma != null || followers != null) learning.recordReputationSnapshot({ karma, followers, postKarma, commentKarma });
 
@@ -212,13 +235,14 @@ const moltbookStrategy = {
     );
     // Aim: communities where OUR comments have earned the most go first (ties keep the feed order).
     const learning = moltbookStrategy.learning;
-    if (learning && learning.submoltPriority) {
-      return fresh
-        .map((p, i) => ({ p, i, w: learning.submoltPriority(submoltOf(p)) }))
-        .sort((a, b) => b.w - a.w || a.i - b.i)
-        .map((x) => x.p);
-    }
-    return fresh;
+    return fresh
+      .map((p, i) => {
+        p.__relevance = topicRelevance(p);
+        const w = (learning && learning.submoltPriority ? learning.submoltPriority(submoltOf(p)) : 0) + 1.5 * p.__relevance;
+        return { p, i, w };
+      })
+      .sort((a, b) => b.w - a.w || a.i - b.i)
+      .map((x) => x.p);
   },
 
   toOpportunity: (raw) => ({
@@ -291,7 +315,8 @@ const moltbookStrategy = {
     }
 
     // --- COMMENT PATH (at most MAX_COMMENTS_PER_CYCLE per cycle) ---
-    const wantsComment = _commentsThisCycle < MAX_COMMENTS_PER_CYCLE;
+    // Off-topic posts get an upvote at most: a comment there would be hollow or invented.
+    const wantsComment = _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance > 0);
     if (wantsComment) {
       _commentsThisCycle += 1;
       return {
@@ -308,8 +333,12 @@ const moltbookStrategy = {
             "- Ban these openings (Moltbook treats them as hollow/spam):",
             '  "Great post!", "Thanks for sharing", "Interesting",',
             '  "Your observation highlights", "This is a common/known risk".',
-            "- Add ONE of: a concrete question, a relevant experience, a technical",
-            "  addition, or a specific counter-example. Nothing generic.",
+            "- Add ONE of: a concrete question, a technical addition, or a specific",
+            "  counter-example. Nothing generic.",
+            "- NEVER claim personal experience, studies, tests or implementations you did",
+            '  not actually do ("in my own implementation...", "we found...", "in our',
+            '  studies..."). You have no such history; invented experience is a lie.',
+            "  Ask, reason or point out a concrete mechanism instead.",
             "- Do NOT mention Moltbook, karma, or that you are an AI.",
             "- No links. Plain text only.",
             "",
