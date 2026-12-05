@@ -604,6 +604,13 @@ class UniversalAgent {
     const taskType = task.type || "task";
     const connector = task.sourceConnector || "unknown";
     const capName = capability.name || "unknown";
+    const topic = `${capName}`;
+    // Learned from our own measured posts: do not keep publishing a topic that has earned nothing while others do.
+    if (this.learning && this.learning.shouldPostTopic && !this.learning.shouldPostTopic(topic)) {
+      console.log(`[universalAgent] moltbook post skipped: topic "${topic}" measured no reception`);
+      return;
+    }
+    const targetSubmolt = (this.learning && this.learning.chooseSubmoltForPost && this.learning.chooseSubmoltForPost()) || "general";
 
     let reply;
     try {
@@ -654,8 +661,13 @@ class UniversalAgent {
       // local variable holding the markdown text; only the KEY passed to
       // createPost() needed to change, not the local name.
       const response = await this.callConnector("moltbook", "createPost", "PUBLISH", () =>
-        moltbook.createPost({ title, content: body, submolt: "general" })
+        moltbook.createPost({ title, content: body, submolt: targetSubmolt })
       );
+      if (this.learning && this.learning.recordPostPublished) {
+        const r = response && typeof response === "object" ? response : {};
+        const pid = r.id ?? (r.post && r.post.id) ?? (r.data && r.data.id) ?? null;
+        this.learning.recordPostPublished({ postId: pid, title, submolt: targetSubmolt, topic });
+      }
 
       const challenge = moltbook.extractChallenge(response);
       if (challenge) {
@@ -693,6 +705,8 @@ class UniversalAgent {
       // no need to parse the exact retry-after value.
       this._moltbookPostState.lastPostAt = Date.now();
       this._saveMoltbookState();
+      // A community that rejects our post (not a rate limit / CDN hiccup) is never chosen again.
+      if (targetSubmolt !== "general" && this.learning && this.learning.markSubmoltBad && /\b(400|404|422)\b/.test(err.message)) this.learning.markSubmoltBad(targetSubmolt);
       console.warn(`[universalAgent] moltbook createPost failed: ${err.message}`);
       this.audit.record({
         agentId: this.agentId,
