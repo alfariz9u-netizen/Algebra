@@ -174,7 +174,7 @@ async function trackReputation(connector, learning) {
   let karma = null, followers = null, postKarma = null, commentKarma = null;
   const num = (v) => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) ? n : null; };
   // Real responses may wrap the profile ({agent:{...}}, {data:{...}}, {profile:{...}}) and name fields differently.
-  const inner = (r) => (r && (r.agent || r.data || r.profile || r.result)) || r || {};
+  const inner = (r) => (r && (r.agent || r.post || r.data || r.profile || r.result)) || r || {};
   try {
     const me = inner(await connector.whoami());
     karma = num(me.karma ?? me.total_karma ?? me.karma_total ?? (me.stats && me.stats.karma));
@@ -200,8 +200,16 @@ async function trackReputation(connector, learning) {
       learning.updateCommentScore(c.commentId, mine ? Number(mine.score ?? mine.upvotes ?? NaN) : NaN);
     } catch { learning.updateCommentScore(c.commentId, NaN); }
   }
+  for (const c of learning.pendingPostChecks({ limit: 3 })) {
+    try {
+      const p = inner(await connector.getPost(c.postId));
+      const up = num(p.upvotes ?? p.upvote_count), down = num(p.downvotes ?? p.downvote_count);
+      const score = num(p.score) ?? (up != null ? up - (down || 0) : null);
+      learning.updatePostResult(c.postId, { score, comments: num(p.comment_count ?? p.comments_count ?? p.comments_total) });
+    } catch { learning.updatePostResult(c.postId, {}); }
+  }
   const rep = learning.reputationReport();
-  console.log(`[moltbook] reputation: karma=${rep.karma ?? "?"} (24h ${rep.karmaDelta24h ?? "?"}) followers=${rep.followers ?? "?"} (24h ${rep.followersDelta24h ?? "?"}) measured=${rep.commentsMeasured}/${rep.commentsTracked}${rep.bestCommunities.length ? ` best=${rep.bestCommunities.map((b) => `${b.name}:${b.avgScore}`).join(",")}` : ""}`);
+  console.log(`[moltbook] reputation: karma=${rep.karma ?? "?"} (24h ${rep.karmaDelta24h ?? "?"}) followers=${rep.followers ?? "?"} (24h ${rep.followersDelta24h ?? "?"}) measured=${rep.commentsMeasured}/${rep.commentsTracked} posts=${rep.postsMeasured}/${rep.postsTracked}${rep.avgPostScore != null ? ` avgPost=${rep.avgPostScore}` : ""}${rep.bestCommunities.length ? ` best=${rep.bestCommunities.map((b) => `${b.name}:${b.avgScore}`).join(",")}` : ""}`);
 }
 
 // ---- Strategy -----------------------------------------------------------
@@ -226,6 +234,7 @@ const moltbookStrategy = {
     const posts = feed.posts || feed.data || feed || [];
     if (!Array.isArray(posts)) return [];
 
+    if (moltbookStrategy.learning && moltbookStrategy.learning.noteSubmolts) moltbookStrategy.learning.noteSubmolts(posts.map(submoltOf));
     const fresh = posts.filter(
       (p) =>
         p &&
