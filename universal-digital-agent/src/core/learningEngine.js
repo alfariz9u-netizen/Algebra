@@ -5,9 +5,9 @@ const { JsonFileStore } = require("./persistence/fileStore");
 const { SupabaseState, WriteBehindQueue } = require("./persistence/supabaseState");
 
 // Rows of the Supabase `learning_state` table (key -> jsonb value).
-const REMOTE_KEYS = ["circuits", "deadOpportunities", "connectorStats", "contentFingerprints", "lessons"];
+const REMOTE_KEYS = ["circuits", "deadOpportunities", "connectorStats", "contentFingerprints", "lessons", "reputation"];
 
-function freshState() { return { circuits: {}, deadOpportunities: {}, connectorStats: {}, contentFingerprints: {}, lessons: [] }; }
+function freshState() { return { circuits: {}, deadOpportunities: {}, connectorStats: {}, contentFingerprints: {}, lessons: [], reputation: {} }; }
 
 const MAX_FINGERPRINTS = Number(process.env.LEARNING_MAX_FINGERPRINTS || 5000);
 const MAX_LOCAL_LESSONS = Number(process.env.LEARNING_MAX_LOCAL_LESSONS || 200);
@@ -85,6 +85,7 @@ class LearningEngine {
     this.connectorStats = { ...(s.connectorStats || {}) };
     this.contentFingerprints = { ...(s.contentFingerprints || {}) };
     this.lessons = Array.isArray(s.lessons) ? [...s.lessons] : [];
+    this.reputation = { ...(s.reputation || {}) };
   }
   // FIX (performance, optional): _sync() used to do a full file read +
   // JSON.parse (+ decrypt, when PERSIST_ENCRYPTION_KEY is set) on EVERY
@@ -116,9 +117,10 @@ class LearningEngine {
     this.connectorStats = { ...(s.connectorStats || {}) };
     this.contentFingerprints = { ...(s.contentFingerprints || {}) };
     this.lessons = Array.isArray(s.lessons) ? [...s.lessons] : [];
+    this.reputation = { ...(s.reputation || {}) };
   }
   _snapshot() {
-    return { circuits: this.circuits, deadOpportunities: this.deadOpportunities, connectorStats: this.connectorStats, contentFingerprints: this.contentFingerprints, lessons: this.lessons };
+    return { circuits: this.circuits, deadOpportunities: this.deadOpportunities, connectorStats: this.connectorStats, contentFingerprints: this.contentFingerprints, lessons: this.lessons, reputation: this.reputation };
   }
   _persist() {
     if (this._store) {
@@ -287,6 +289,105 @@ class LearningEngine {
       this._persist();
     }
     return ids.size;
+  }
+
+  // ---- Reputation memory (social platforms: karma, followers, what each comment earned) -------------------
+
+  _rep() {
+    const r = this.reputation;
+    if (!Array.isArray(r.history)) r.history = [];
+    if (!Array.isArray(r.comments)) r.comments = [];
+    if (!Array.isArray(r.texts)) r.texts = [];
+    return r;
+  }
+
+  /** Time series of karma/followers (at most one point per 20 min unless something changed). */
+  recordReputationSnapshot({ karma = null, followers = null, postKarma = null, commentKarma = null } = {}) {
+    this._sync();
+    const r = this._rep();
+    const now = this._now();
+    const last = r.history[r.history.length - 1];
+    if (last && now - last.at < 20 * 60 * 1000 && last.karma === karma && last.followers === followers) return false;
+    r.history.push({ at: now, karma, followers, postKarma, commentKarma });
+    if (r.history.length > 200) r.history.splice(0, r.history.length - 200);
+    this._persist();
+    return true;
+  }
+
+  recordCommentPosted({ postId, commentId = null, submolt = "general", text = "" } = {}) {
+    this._sync();
+    const r = this._rep();
+    r.comments.push({ postId: String(postId), commentId: commentId == null ? null : String(commentId), submolt: String(submolt || "general"), at: this._now(), score: null, checkedAt: 0 });
+    if (r.comments.length > 300) r.comments.splice(0, r.comments.length - 300);
+    r.texts.push(String(text).slice(0, 400));
+    if (r.texts.length > 30) r.texts.splice(0, r.texts.length - 30);
+    this._persist();
+  }
+
+  /** Our own comments whose reception we have not measured recently (needs the platform's comment id). */
+  pendingCommentChecks({ minAgeMs = 30 * 60 * 1000, maxAgeMs = 7 * 24 * 3600 * 1000, recheckMs = 6 * 3600 * 1000, limit = 5 } = {}) {
+    this._sync();
+    const now = this._now();
+    return this._rep().comments
+      .filter((c) => c.commentId && now - c.at >= minAgeMs && now - c.at <= maxAgeMs && now - (c.checkedAt || 0) >= recheckMs)
+      .sort((a, b) => (a.checkedAt || 0) - (b.checkedAt || 0))
+      .slice(0, limit);
+  }
+
+  updateCommentScore(commentId, score) {
+    this._sync();
+    const c = this._rep().comments.find((x) => x.commentId === String(commentId));
+    if (!c) return false;
+    c.checkedAt = this._now();
+    if (typeof score === "number" && Number.isFinite(score)) c.score = score;
+    this._persist();
+    return true;
+  }
+
+  /** Average measured score per community, from our own comments. */
+  submoltStats() {
+    this._sync();
+    const out = {};
+    for (const c of this._rep().comments) {
+      if (c.score === null || c.score === undefined) continue;
+      const o = (out[c.submolt] ||= { n: 0, sum: 0 });
+      o.n += 1; o.sum += c.score;
+    }
+    for (const o of Object.values(out)) o.avg = o.sum / o.n;
+    return out;
+  }
+
+  /**
+   * How promising a community is for our next comment: shrunk average + exploration bonus (UCB-style), so unknown
+   * communities get tried, proven ones get repeated, and ones that earn nothing sink. Pure arithmetic, no tokens.
+   */
+  submoltPriority(submolt, { priorMean = 1, priorWeight = 2 } = {}) {
+    const o = this.submoltStats()[String(submolt || "general")] || { n: 0, sum: 0 };
+    return (o.sum + priorMean * priorWeight) / (o.n + priorWeight) + 1 / Math.sqrt(o.n + 1);
+  }
+
+  /** Near-duplicate of one of our recent comments? (hollow/template replies are what platforms punish) */
+  isTooSimilarToRecent(text, threshold = 0.55) {
+    this._sync();
+    return this._rep().texts.some((t) => jaccard(t, text) >= threshold);
+  }
+
+  reputationReport() {
+    this._sync();
+    const r = this._rep();
+    const last = r.history[r.history.length - 1] || null;
+    const dayAgo = this._now() - 24 * 3600 * 1000;
+    const base = r.history.find((h) => h.at >= dayAgo) || r.history[0] || null;
+    const stats = this.submoltStats();
+    return {
+      karma: last ? last.karma : null,
+      followers: last ? last.followers : null,
+      karmaDelta24h: last && base && last.karma != null && base.karma != null ? last.karma - base.karma : null,
+      followersDelta24h: last && base && last.followers != null && base.followers != null ? last.followers - base.followers : null,
+      commentsTracked: r.comments.length,
+      commentsMeasured: r.comments.filter((c) => c.score !== null && c.score !== undefined).length,
+      bestCommunities: Object.entries(stats).filter(([, o]) => o.n >= 2).sort((a, b) => b[1].avg - a[1].avg).slice(0, 3).map(([name, o]) => ({ name, avgScore: Math.round(o.avg * 100) / 100, comments: o.n })),
+    };
   }
 
   partitionKnownDead(connector, opps) {
