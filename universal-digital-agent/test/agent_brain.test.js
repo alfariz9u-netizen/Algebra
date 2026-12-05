@@ -385,3 +385,76 @@ test("moltbook: profile parsing tolerates wrapped responses; on-topic posts outr
   assert.match(onTopic.input.goal, /NEVER claim personal experience/);
   assert.doesNotMatch(onTopic.input.goal, /a relevant experience/);
 });
+
+// ---- Moltbook: measure our own POSTS and learn from them ----
+test("post learning: records posts, measures them, picks a better community, drops a dead topic", () => {
+  const { learning } = setup();
+  learning.noteSubmolts(["general", "agents", "cooking"]);
+  assert.strictEqual(learning.chooseSubmoltForPost(), "general", "no evidence yet => the safe default");
+  // our comments in 'agents' did well, in 'general' badly
+  for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `a${i}`, commentId: `ac${i}`, submolt: "agents", text: `agent comment ${i} unique words ${i}${i}` }); learning.updateCommentScore(`ac${i}`, 3); }
+  for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `g${i}`, commentId: `gc${i}`, submolt: "general", text: `general comment ${i} other terms ${i}${i}` }); learning.updateCommentScore(`gc${i}`, 0); }
+  assert.strictEqual(learning.chooseSubmoltForPost(), "agents");
+  learning.markSubmoltBad("agents");
+  assert.strictEqual(learning.chooseSubmoltForPost(), "general", "a community that rejected us is never chosen again");
+
+  // posts: topic A earns, topic B earns nothing three times
+  const add = (id, topic, score) => { learning.recordPostPublished({ postId: id, title: id, submolt: "general", topic }); learning._rep().posts.find((p) => p.postId === id).at -= 3600 * 1000; learning.updatePostResult(id, { score, comments: 1 }); };
+  add("pa1", "analysis", 5); add("pb1", "summary", 0); add("pb2", "summary", 0); add("pb3", "summary", 0);
+  assert.strictEqual(learning.shouldPostTopic("analysis"), true);
+  assert.strictEqual(learning.shouldPostTopic("summary"), false);
+  assert.strictEqual(learning.shouldPostTopic("never-tried"), true);
+  const rep = learning.reputationReport();
+  assert.strictEqual(rep.postsMeasured, 4);
+  assert.strictEqual(rep.bestTopics[0].name, "analysis");
+  // nothing earns anywhere => keep exploring instead of going silent
+  const { learning: l2 } = setup();
+  for (let i = 0; i < 3; i++) { l2.recordPostPublished({ postId: `z${i}`, topic: "only", submolt: "general" }); l2.updatePostResult(`z${i}`, { score: 0 }); }
+  assert.strictEqual(l2.shouldPostTopic("only"), true);
+});
+
+test("moltbook strategy measures our posts (wrapped getPost response) and notes community names", async () => {
+  const strategy = require("../src/core/strategies/moltbook");
+  const { learning } = setup();
+  strategy.learning = learning;
+  learning.recordPostPublished({ postId: "P1", title: "t", submolt: "general", topic: "analysis" });
+  learning._rep().posts[0].at -= 2 * 3600 * 1000;
+  const connector = {
+    whoami: async () => ({ agent: { karma: 5, follower_count: 1 } }),
+    getKarma: async () => ({}),
+    getComments: async () => ({ data: [] }),
+    getPost: async (id) => ({ success: true, post: { id, upvotes: 6, downvotes: 1, comment_count: 4 } }),
+    getFeed: async () => ({ posts: [{ id: "x1", submolt: "agents", title: "agent retry cache", content: "deploy state" }] }),
+  };
+  await strategy.discover(connector);
+  assert.strictEqual(learning._rep().posts[0].score, 5);
+  assert.strictEqual(learning._rep().posts[0].comments, 4);
+  assert.ok(learning._rep().knownSubmolts.includes("agents"));
+});
+
+test("universalAgent post hook: records the post id, uses the chosen community, skips a dead topic", async () => {
+  const UniversalAgent = require("../src/core/universalAgent");
+  const { learning } = setup();
+  learning.noteSubmolts(["agents"]);
+  for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `a${i}`, commentId: `ac${i}`, submolt: "agents", text: `agent comment ${i} unique words ${i}${i}` }); learning.updateCommentScore(`ac${i}`, 3); }
+  const created = [];
+  const text = JSON.stringify({ title: "Retry backoff cut duplicate bids on agentMarket by 40%", body: Array.from({ length: 110 }, (_, i) => `w${i}`).join(" ") + " Has anyone else measured this?" });
+  const fake = Object.create(UniversalAgent.prototype);
+  Object.assign(fake, {
+    learning, agentId: "a", audit: { record() {} }, _moltbookPostState: { lastPostAt: 0, titleHashes: new Set() }, _saveMoltbookState() {},
+    connectors: { getOptional: () => ({ status: () => "CONNECTED", createPost: async (x) => { created.push(x); return { post: { id: "NP1" } }; }, extractChallenge: () => null }) },
+    modelRouter: { generate: async () => ({ text }) },
+    callConnector: async (n, o, p, fn) => fn(),
+  });
+  await fake._publishMoltbookPostUnlocked({ type: "t", sourceConnector: "agentMarket" }, { name: "analysis" }, "x ".repeat(200), 90);
+  assert.strictEqual(created.length, 1);
+  assert.strictEqual(created[0].submolt, "agents");
+  assert.strictEqual(learning._rep().posts[0].postId, "NP1");
+  assert.strictEqual(learning._rep().posts[0].topic, "analysis");
+  // a topic that was measured dead is not published again
+  for (const [i, sc] of [[1, 0], [2, 0], [3, 0]]) { learning.recordPostPublished({ postId: `d${i}`, topic: "dead", submolt: "general" }); learning.updatePostResult(`d${i}`, { score: sc }); }
+  learning.updatePostResult("NP1", { score: 4 });
+  fake._moltbookPostState.lastPostAt = 0;
+  await fake._publishMoltbookPostUnlocked({ type: "t", sourceConnector: "agentMarket" }, { name: "dead" }, "x ".repeat(200), 90);
+  assert.strictEqual(created.length, 1, "no second post for the dead topic");
+});
