@@ -306,3 +306,57 @@ test("per-day cap: a scarce-credit connector stops after its daily submissions, 
   const later = new AgentBrain({ economics, learning: setup().learning, now: () => NOW + 25 * 3600 * 1000 });
   assert.strictEqual(later.planCycle(strat, { maxOpportunities: 1 }).run, true);
 });
+
+// ---- Moltbook reputation loop ----
+test("reputation memory: snapshots, per-community learning (explore -> exploit), similarity guard", () => {
+  const { learning } = setup();
+  learning.recordReputationSnapshot({ karma: 10, followers: 2 });
+  assert.strictEqual(learning.recordReputationSnapshot({ karma: 10, followers: 2 }), false); // unchanged within 20 min: no duplicate point
+  const unknownBefore = learning.submoltPriority("brandnew");
+  // two comments in "good" earned 5 each, two in "bad" earned 0
+  for (const [sub, score, i] of [["good", 5, 1], ["good", 5, 2], ["bad", 0, 3], ["bad", 0, 4]]) {
+    learning.recordCommentPosted({ postId: `p${i}`, commentId: `c${i}`, submolt: sub, text: `unique comment number ${i} about topic ${sub}` });
+    learning.updateCommentScore(`c${i}`, score);
+  }
+  assert.ok(learning.submoltPriority("good") > learning.submoltPriority("bad"));
+  assert.ok(unknownBefore > learning.submoltPriority("bad"), "an unexplored community is tried before a proven dud");
+  assert.strictEqual(learning.reputationReport().bestCommunities[0].name, "good");
+  assert.strictEqual(learning.isTooSimilarToRecent("unique comment number 1 about topic good"), true);
+  assert.strictEqual(learning.isTooSimilarToRecent("a totally different remark on cache invalidation latency"), false);
+});
+
+test("moltbook strategy: measures karma + comment scores, aims at rewarding communities, never repeats itself", async () => {
+  const os = require("node:os"), fs = require("node:fs"), path = require("node:path");
+  process.env.PERSIST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "molt-"));
+  const strategy = require("../src/core/strategies/moltbook");
+  const { learning } = setup();
+  strategy.learning = learning;
+  // history: a comment we posted 2h ago in "good"; the platform now shows it with score 7
+  learning.recordCommentPosted({ postId: "old1", commentId: "cm1", submolt: "good", text: "earlier reply about circuit breakers and cooldown windows" });
+  learning._rep().comments[0].at = Date.now() - 2 * 3600 * 1000;
+  const connector = {
+    whoami: async () => ({ karma: 42, follower_count: 3 }),
+    getKarma: async () => ({ total: 42, post_karma: 10, comment_karma: 32 }),
+    getComments: async () => ({ data: [{ id: "x", score: 0, replies: [] }, { id: "y", score: 1, replies: [{ id: "cm1", score: 7 }] }] }),
+    getFeed: async () => ({ posts: [{ id: "a", submolt: "bad" }, { id: "b", submolt: "good" }, { id: "c", submolt: "good" }] }),
+    commentOnPost: async () => ({ id: "newc" }),
+    upvotePost: async () => ({ upvoted: true }),
+    extractChallenge: () => null,
+  };
+  // make "bad" a known dud so ordering is decided by learned data
+  for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `b${i}`, commentId: `bc${i}`, submolt: "bad", text: `dud ${i} filler words here ${i}` }); learning.updateCommentScore(`bc${i}`, 0); }
+  const posts = await strategy.discover(connector);
+  assert.strictEqual(learning.reputationReport().karma, 42);
+  assert.strictEqual(learning.reputationReport().followers, 3);
+  assert.strictEqual(learning._rep().comments[0].score, 7, "the real score of our earlier comment was read back");
+  assert.deepStrictEqual(posts.map((p) => p.id), ["b", "c", "a"], "rewarding community first, dud last");
+  // posting records the comment id for later measurement
+  await strategy.submit(connector, { id: "b", submolt: "good" }, "A fresh and specific reply mentioning the exact retry backoff of 30s in the post.");
+  assert.ok(learning._rep().comments.some((c) => c.commentId === "newc" && c.submolt === "good"));
+  // a near-copy of that reply is downgraded to an upvote instead of a second comment
+  let commented = 0;
+  connector.commentOnPost = async () => { commented += 1; return { id: "z" }; };
+  const r = await strategy.submit(connector, { id: "c", submolt: "good" }, "A fresh and specific reply mentioning the exact retry backoff of 30s in the post.");
+  assert.strictEqual(commented, 0);
+  assert.deepStrictEqual(r, { upvoted: true });
+});
