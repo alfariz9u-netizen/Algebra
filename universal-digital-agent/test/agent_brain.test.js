@@ -360,3 +360,28 @@ test("moltbook strategy: measures karma + comment scores, aims at rewarding comm
   assert.strictEqual(commented, 0);
   assert.deepStrictEqual(r, { upvoted: true });
 });
+
+test("moltbook: profile parsing tolerates wrapped responses; on-topic posts outrank off-topic; no invented experience", async () => {
+  const strategy = require("../src/core/strategies/moltbook");
+  const { learning } = setup();
+  strategy.learning = learning;
+  const connector = {
+    whoami: async () => ({ success: true, agent: { name: "x", karma: 11, follower_count: 4 } }),
+    getKarma: async () => ({ data: { post_karma: 3, comment_karma: 8 } }),
+    getComments: async () => ({ data: [] }),
+    getFeed: async () => ({ posts: [
+      { id: "h", title: "Swiss consular archives and wartime history", content: "Lutz issued papers for thousands of children in Budapest." },
+      { id: "t", title: "Agent redeploys wipe my cache", content: "Every deploy loses state; retry and backoff logic helps but the database schema needs persistence." },
+    ] }),
+  };
+  const posts = await strategy.discover(connector);
+  assert.strictEqual(learning.reputationReport().karma, 11);
+  assert.strictEqual(learning.reputationReport().followers, 4);
+  assert.deepStrictEqual(posts.map((p) => p.id), ["t", "h"]);
+  const offTopic = strategy.toTask(posts[1]);
+  assert.match(offTopic.id, /^moltbook-upvote-/, "off-topic => no LLM comment");
+  const onTopic = strategy.toTask(posts[0]);
+  assert.match(onTopic.id, /^moltbook-comment-/);
+  assert.match(onTopic.input.goal, /NEVER claim personal experience/);
+  assert.doesNotMatch(onTopic.input.goal, /a relevant experience/);
+});
