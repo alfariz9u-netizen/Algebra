@@ -298,6 +298,9 @@ class LearningEngine {
     if (!Array.isArray(r.history)) r.history = [];
     if (!Array.isArray(r.comments)) r.comments = [];
     if (!Array.isArray(r.texts)) r.texts = [];
+    if (!Array.isArray(r.posts)) r.posts = [];
+    if (!Array.isArray(r.knownSubmolts)) r.knownSubmolts = [];
+    if (!Array.isArray(r.badSubmolts)) r.badSubmolts = [];
     return r;
   }
 
@@ -366,6 +369,101 @@ class LearningEngine {
     return (o.sum + priorMean * priorWeight) / (o.n + priorWeight) + 1 / Math.sqrt(o.n + 1);
   }
 
+  // ---- Our own posts: what each earned, per topic and per community ---------------------------------------
+
+  /** Communities seen in the feed (the only names we are allowed to post into). */
+  noteSubmolts(names) {
+    this._sync();
+    const r = this._rep();
+    let changed = false;
+    for (const n of names || []) {
+      const name = String(n || "").trim();
+      if (name && !r.knownSubmolts.includes(name) && r.knownSubmolts.length < 60) { r.knownSubmolts.push(name); changed = true; }
+    }
+    if (changed) this._persist();
+  }
+
+  markSubmoltBad(name) {
+    this._sync();
+    const r = this._rep();
+    if (name && name !== "general" && !r.badSubmolts.includes(name)) { r.badSubmolts.push(name); this._persist(); }
+  }
+
+  recordPostPublished({ postId = null, title = "", submolt = "general", topic = "unknown" } = {}) {
+    this._sync();
+    const r = this._rep();
+    r.posts.push({ postId: postId == null ? null : String(postId), title: String(title).slice(0, 120), submolt: String(submolt || "general"), topic: String(topic || "unknown"), at: this._now(), score: null, comments: null, checkedAt: 0 });
+    if (r.posts.length > 200) r.posts.splice(0, r.posts.length - 200);
+    this._persist();
+  }
+
+  pendingPostChecks({ minAgeMs = 30 * 60 * 1000, maxAgeMs = 14 * 24 * 3600 * 1000, recheckMs = 6 * 3600 * 1000, limit = 3 } = {}) {
+    this._sync();
+    const now = this._now();
+    return this._rep().posts
+      .filter((c) => c.postId && now - c.at >= minAgeMs && now - c.at <= maxAgeMs && now - (c.checkedAt || 0) >= recheckMs)
+      .sort((a, b) => (a.checkedAt || 0) - (b.checkedAt || 0))
+      .slice(0, limit);
+  }
+
+  updatePostResult(postId, { score = null, comments = null } = {}) {
+    this._sync();
+    const c = this._rep().posts.find((x) => x.postId === String(postId));
+    if (!c) return false;
+    c.checkedAt = this._now();
+    if (typeof score === "number" && Number.isFinite(score)) c.score = score;
+    if (typeof comments === "number" && Number.isFinite(comments)) c.comments = comments;
+    this._persist();
+    return true;
+  }
+
+  _postStats(field) {
+    const out = {};
+    for (const c of this._rep().posts) {
+      if (c.score === null || c.score === undefined) continue;
+      const o = (out[c[field]] ||= { n: 0, sum: 0 });
+      o.n += 1; o.sum += c.score;
+    }
+    for (const o of Object.values(out)) o.avg = o.sum / o.n;
+    return out;
+  }
+
+  topicStats() { this._sync(); return this._postStats("topic"); }
+
+  /**
+   * Should we publish about this topic at all? Only suppress a topic that has been tried enough (3+ measured posts)
+   * and earned nothing, while some other topic did earn — otherwise keep exploring.
+   */
+  shouldPostTopic(topic) {
+    const stats = this.topicStats();
+    const mine = stats[String(topic)];
+    if (!mine || mine.n < 3 || mine.avg > 0) return true;
+    return !Object.entries(stats).some(([t, o]) => t !== String(topic) && o.avg > 0);
+  }
+
+  /**
+   * Where to publish the next post. "general" is the safe default; another community seen in the feed is chosen only
+   * when OUR comments there measurably did better than in general (and posting there has not failed before).
+   */
+  chooseSubmoltForPost() {
+    this._sync();
+    const r = this._rep();
+    const comm = this.submoltStats();
+    const posts = this._postStats("submolt");
+    const score = (name) => {
+      const c = comm[name] || { n: 0, sum: 0 }, p = posts[name] || { n: 0, sum: 0 };
+      return { avg: (c.sum + p.sum + 0.5) / (c.n + p.n + 1), n: c.n + p.n };
+    };
+    const base = score("general");
+    let best = "general", bestAvg = base.avg;
+    for (const name of r.knownSubmolts) {
+      if (name === "general" || r.badSubmolts.includes(name)) continue;
+      const sc = score(name);
+      if (sc.n >= 2 && sc.avg > bestAvg * 1.25) { best = name; bestAvg = sc.avg; }
+    }
+    return best;
+  }
+
   /** Near-duplicate of one of our recent comments? (hollow/template replies are what platforms punish) */
   isTooSimilarToRecent(text, threshold = 0.55) {
     this._sync();
@@ -386,6 +484,10 @@ class LearningEngine {
       followersDelta24h: last && base && last.followers != null && base.followers != null ? last.followers - base.followers : null,
       commentsTracked: r.comments.length,
       commentsMeasured: r.comments.filter((c) => c.score !== null && c.score !== undefined).length,
+      postsTracked: r.posts.length,
+      postsMeasured: r.posts.filter((c) => c.score !== null && c.score !== undefined).length,
+      avgPostScore: (() => { const m = r.posts.filter((c) => c.score !== null && c.score !== undefined); return m.length ? Math.round((m.reduce((a, c) => a + c.score, 0) / m.length) * 100) / 100 : null; })(),
+      bestTopics: Object.entries(this._postStats("topic")).sort((a, b) => b[1].avg - a[1].avg).slice(0, 3).map(([name, o]) => ({ name, avgScore: Math.round(o.avg * 100) / 100, posts: o.n })),
       bestCommunities: Object.entries(stats).filter(([, o]) => o.n >= 2).sort((a, b) => b[1].avg - a[1].avg).slice(0, 3).map(([name, o]) => ({ name, avgScore: Math.round(o.avg * 100) / 100, comments: o.n })),
     };
   }
