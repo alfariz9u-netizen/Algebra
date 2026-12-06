@@ -585,3 +585,56 @@ test("agentMarket bid tracking: status mix is read, owner is told only on a tran
   const r3 = await pipeline.trackAgentMarketBids(); // assigned is not polled again
   assert.strictEqual(r3.checked, 0);
 });
+
+// ---- x402 seller (Arabic summary) ----
+test("x402 summary: validates input, caps daily spend, never records income, failures return errors (not charged)", async () => {
+  const { handleSummary } = require("../src/services/arabicSummary");
+  const economics = new EconomicIntelligence({ strictRevenue: true, supabase: { enabled: false } });
+  let calls = 0, next = { status: "success", output: "  ملخص قصير  ", meta: { model: "m", tokenUsage: 50, costUsd: 0.001 } };
+  const agent = { economics, processTask: async (t) => { calls += 1; assert.strictEqual(t.untrustedSource, "x402-buyer"); return next; } };
+  const long = "نص طويل للاختبار ".repeat(10);
+  assert.strictEqual((await handleSummary({ body: {} }, { agent })).status, 400);
+  assert.strictEqual((await handleSummary({ body: { text: "قصير" } }, { agent })).status, 400);
+  assert.strictEqual((await handleSummary({ body: { text: "ا".repeat(7000) } }, { agent })).status, 413);
+  assert.strictEqual(calls, 0, "invalid input must not reach the model");
+  const ok = await handleSummary({ body: { text: long } }, { agent, price: "$0.02" });
+  assert.strictEqual(ok.status, 200);
+  assert.strictEqual(ok.json.summary, "ملخص قصير");
+  assert.strictEqual(economics.summary().totalRevenueUsd, 0); // expected revenue is not income (profit is only -cost)
+  const done = economics.events.filter((e) => e.type === "task_completed" && e.connector === "x402");
+  assert.strictEqual(done.length, 1);
+  assert.strictEqual(done[0].expectedRevenueUsd, 0.02);
+  const capped = await handleSummary({ body: { text: long } }, { agent, maxPerDay: 1 });
+  assert.strictEqual(capped.status, 503);
+  next = { status: "failed", reason: "qa" };
+  assert.strictEqual((await handleSummary({ body: { text: long } }, { agent })).status, 502);
+  const boom = { economics, processTask: async () => { throw new Error("x"); } };
+  assert.strictEqual((await handleSummary({ body: { text: long } }, { agent: boom })).status, 503);
+});
+
+test("x402 seller: disabled safely without address/keys/packages; only /x402/* is routed to it", async () => {
+  const { createX402Handler, attachX402 } = require("../src/x402Seller");
+  const addr = "0x" + "a".repeat(40);
+  assert.match((await createX402Handler({}, { env: {} })).reason, /X402_PAY_TO not set/);
+  assert.match((await createX402Handler({}, { env: { X402_PAY_TO: "nope" } })).reason, /valid/);
+  assert.match((await createX402Handler({}, { env: { X402_PAY_TO: addr } })).reason, /CDP_API_KEY/);
+  const env = { X402_PAY_TO: addr, CDP_API_KEY_ID: "i", CDP_API_KEY_SECRET: "s" };
+  const none = await createX402Handler({}, { env, deps: { express: null, cdp: null, x402Express: null } });
+  assert.strictEqual(none.handler, null);
+  // routing: /x402/* -> seller, everything else -> original listeners
+  const http = require("node:http");
+  const srv = http.createServer((req, res) => res.end("original"));
+  attachX402(srv, (req, res) => res.end("x402"));
+  await new Promise((r) => srv.listen(0, r));
+  const port = srv.address().port;
+  const get = (p) => fetch(`http://127.0.0.1:${port}${p}`).then((r) => r.text());
+  assert.strictEqual(await get("/x402/info"), "x402");
+  assert.strictEqual(await get("/healthz"), "original");
+  srv.close();
+});
+
+test("every operation the pipeline calls on agentMarket is registered in index.js (the real supports() gate)", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/index.js"), "utf8");
+  const block = src.slice(src.indexOf('agent.connectors.register("agentMarket"'), src.indexOf('const tokuAgency'));
+  for (const op of ["discoverTasks", "getTask", "bidOnTask"]) assert.ok(block.includes(`"${op}"`), `${op} must be in the agentMarket capabilities list`);
+});
