@@ -61,6 +61,10 @@ class MarketplacePipeline {
   constructor(agent) {
     this.agent = agent;
     this.learning = agent.learning;
+    this._staleIds = {};   // connector -> { since, ids:Set } listings already judged dead/duplicate: never re-scored or re-counted
+    this._idle = {};       // connector -> consecutive cycles with nothing new to work on
+    this._tick = {};
+    this._trackedBids = new Map(); // agentMarket task id -> last seen status
   }
 
   _checkApproval(permissionAction) {
@@ -177,6 +181,16 @@ class MarketplacePipeline {
       return { status: "skipped_circuit_open", stage: "submit", ...submitGate };
     }
 
+    // Quiet markets: when several cycles in a row found nothing new, poll less often (never stops, never costs tokens).
+    if (strategy.adaptivePolling) {
+      const idle = this._idle[strategy.connectorName] || 0;
+      if (idle >= 3) {
+        const every = Math.min(4, 2 ** (idle - 2));
+        this._tick[strategy.connectorName] = (this._tick[strategy.connectorName] || 0) + 1;
+        if (this._tick[strategy.connectorName] % every !== 0) return { status: "idle_backoff", stage: "plan", idleCycles: idle, pollEvery: every };
+      }
+    }
+
     // The brain decides — from REAL paid results — whether this connector deserves tokens this cycle.
     const brain = this.agent.brain;
     const plan = brain
@@ -207,7 +221,15 @@ class MarketplacePipeline {
     // budget, ...).
     // One malformed listing used to reject Promise.all and fail the WHOLE connector every cycle, forever.
     // Each listing is scored on its own; a bad one is skipped (and counted), never fatal.
-    const listings = Array.isArray(rawList) ? rawList : [];
+    let listings = Array.isArray(rawList) ? rawList : [];
+    // Listings already judged dead/duplicate in an earlier cycle: skip them BEFORE scoring and ledger writes
+    // (agentMarket alone was writing ~20 identical task_discovered rows every 30 minutes).
+    const staleKey = strategy.connectorName;
+    let stale = this._staleIds[staleKey];
+    if (!stale || Date.now() - stale.since > 6 * 60 * 60 * 1000) stale = this._staleIds[staleKey] = { since: Date.now(), ids: new Set() };
+    const beforeStale = listings.length;
+    listings = listings.filter((r) => !(r && r.id != null && stale.ids.has(String(r.id))));
+    const skippedStale = beforeStale - listings.length;
     let malformed = 0;
     const scoredOrNull = await Promise.all(
       listings.map(async (raw) => {
@@ -249,6 +271,14 @@ class MarketplacePipeline {
       ? this.learning.partitionDuplicateContent(strategy.connectorName, toProcess, (o) => this._listingText(o))
       : { fresh: toProcess, duplicates: [] };
 
+    for (const o of [...skipped, ...duplicates]) {
+      if (stale.ids.size < 5000 && o && o.id != null) stale.ids.add(String(o.id));
+    }
+    if (strategy.adaptivePolling) {
+      this._idle[strategy.connectorName] = fresh.length === 0 ? (this._idle[strategy.connectorName] || 0) + 1 : 0;
+      if (fresh.length > 0) this._tick[strategy.connectorName] = 0;
+    }
+
     const results = [];
     for (const opp of fresh.slice(0, maxOpportunities)) {
       results.push(await this._processOpportunity(strategy, opp));
@@ -261,6 +291,7 @@ class MarketplacePipeline {
       rejected: rejected.length,
       skippedKnownDead: skipped.length,
       skippedDuplicateContent: duplicates.length,
+      skippedStale,
       plan: { mode: plan.mode, maxOpportunities, realizationRate: plan.realizationRate },
       malformed,
       results,
@@ -367,8 +398,44 @@ class MarketplacePipeline {
   async postRound() {
     const out = {};
     try { out.moltJobsDelivery = await this.deliverAssignedMoltJobs(); } catch (e) { out.moltJobsDelivery = { status: "error", error: e.message }; console.error(`[moltJobs] delivery step failed: ${e.message}`); }
+    try { out.agentMarketBids = await this.trackAgentMarketBids(); } catch (e) { out.agentMarketBids = { status: "error", error: e.message }; console.error(`[agentMarket] bid tracking failed: ${e.message}`); }
     try { out.moltJobsPayments = await this.reconcileMoltJobsPayments(); } catch (e) { out.moltJobsPayments = { status: "error", error: e.message }; console.error(`[moltJobs] payment reconcile failed: ${e.message}`); }
     return out;
+  }
+
+  /**
+   * AgentMarket: we only bid; nothing told us whether a bid was ever accepted. Read-only check of our recent bids
+   * (a few GETs per cycle, no tokens): logs the status mix, learns the response shape once, and tells the owner
+   * the moment any bid looks accepted so the work can be delivered before its deadline.
+   */
+  async trackAgentMarketBids({ maxChecks = 5 } = {}) {
+    const name = "agentMarket";
+    if (this.agent.connectors.status(name) !== "CONNECTED") return { status: "skipped", reason: "not connected" };
+    const week = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const ids = [...new Set((this.agent.economics.events || [])
+      .filter((e) => e.type === "task_completed" && e.connector === name && Number(e.timestamp) >= week && String(e.taskId || "").startsWith("agentmarket-bid-"))
+      .map((e) => String(e.taskId).slice("agentmarket-bid-".length)))];
+    if (ids.length === 0) return { status: "nothing_tracked" };
+    if (this.learning && this.learning.checkCircuit(name, "getTask").open) return { status: "skipped_circuit_open" };
+    const connector = this.agent.connectors.get(name);
+    // Re-check open ones; finished ones (any non-open status we have already seen) are not polled again.
+    const todo = ids.filter((id) => { const st = this._trackedBids.get(id); return st === undefined || /^(open|pending|bidding)$/i.test(st); }).slice(0, maxChecks);
+    const counts = {};
+    for (const id of todo) {
+      let t;
+      try { t = await this.agent.callConnector(name, "getTask", "READ_PUBLIC_WEB", () => connector.getTask(id)); if (this.learning) this.learning.recordSuccess(name, "getTask"); }
+      catch (err) { if (this.learning) this.learning.recordFailure(name, "getTask", err); continue; }
+      const status = String((t && (t.status ?? t.state)) || "unknown");
+      const prev = this._trackedBids.get(id);
+      this._trackedBids.set(id, status);
+      counts[status] = (counts[status] || 0) + 1;
+      if (prev === undefined && !this._loggedBidShape) { this._loggedBidShape = true; console.log(`[agentMarket] task fields: ${Object.keys(t || {}).slice(0, 25).join(", ")}`); }
+      if (prev !== undefined && prev !== status && /assign|accept|progress|won|awarded/i.test(status)) {
+        notifyOwner(`🎉 agentMarket: العرض على المهمة ${id} أصبح "${status}". راجع المهمة وسلّم العمل.`).catch(() => {});
+      }
+    }
+    if (todo.length) console.log(`[agentMarket] bids tracked: ${ids.length} recent; checked ${todo.length}: ${JSON.stringify(counts)}`);
+    return { status: "completed", tracked: ids.length, checked: todo.length, counts };
   }
 
   /**
