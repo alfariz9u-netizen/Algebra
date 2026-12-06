@@ -121,7 +121,7 @@ function buildAgent() {
   const agentMarket = new AgentMarketConnector();
   agent.connectors.register("agentMarket", {
     instance: agentMarket,
-    capabilities: ["discoverTasks", "bidOnTask", "acceptTask", "completeTask"],
+    capabilities: ["discoverTasks", "getTask", "bidOnTask", "acceptTask", "completeTask"],
     statusFn: () => agentMarket.status(),
   });
 
