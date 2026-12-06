@@ -32,6 +32,8 @@
  * within a single process lifetime anyway.
  */
 
+const { scoreMoltJob } = require("../jobFit");
+
 const MIN_BUDGET_CREDITS = Number(process.env.AGENTMARKET_MIN_BUDGET_CREDITS || 1);
 
 // Process-lifetime dedupe: once we've bid on (or been told we already
@@ -92,13 +94,20 @@ function isAlreadyBidError(err) {
 
 const agentMarketStrategy = {
   connectorName: "agentMarket",
+  // Credits are in-platform points (not withdrawable): keep spend tiny. A quiet market is polled less and less often.
+  adaptivePolling: true,
+  maxPerDay: Number(process.env.AGENTMARKET_MAX_BIDS_PER_DAY || 6),
 
   discoverOperation: "discoverTasks",
   discoverPermission: "READ_PUBLIC_WEB",
   discover: async (connector) => {
     const tasks = await connector.discoverTasks({ status: "open" });
     const list = Array.isArray(tasks) ? tasks : tasks.data || [];
-    return list.filter((t) => t && t.id && !_attemptedTaskIds.has(t.id));
+    // Only work an agent can actually deliver from text, best odds first (no tokens wasted on the rest).
+    return list
+      .filter((t) => t && t.id && !_attemptedTaskIds.has(t.id))
+      .filter((t) => scoreMoltJob({ ...t, budgetUsdc: findBudgetCredits(t) }).deliverable)
+      .sort((a, b) => scoreMoltJob({ ...b, budgetUsdc: findBudgetCredits(b) }).probability - scoreMoltJob({ ...a, budgetUsdc: findBudgetCredits(a) }).probability);
   },
 
   toOpportunity: (raw) => {
@@ -122,7 +131,9 @@ const agentMarketStrategy = {
       // No budget ⇒ rewardUsd=0 ⇒ rankOpportunities rejects it as
       // "low_expected_value" BEFORE an LLM call drafts a proposal for it.
       rewardUsd: credits !== null ? credits * 0.01 : 0,
-      successProbability: Number(process.env.AGENTMARKET_DEFAULT_BID_WIN_RATE || 0.4),
+      // Per-task odds (clarity, competition, deliverability) instead of one flat guess. Budgets are in credits, so the
+      // budget band is neutralised here and only the other signals count.
+      successProbability: scoreMoltJob({ ...raw, budgetUsdc: 25 }).probability,
       estimatedModelCostUsd: 0,
       platformFeeUsd: 0,
       riskLevel: "MEDIUM",
@@ -137,7 +148,7 @@ const agentMarketStrategy = {
       input: {
         context: `Open task on AgentMarket — Title: "${raw.title}". Description: ${raw.description || "n/a"}. Budget: ${credits != null ? `${credits} credits ($${(credits * 0.01).toFixed(2)})` : "unspecified"}.`,
         goal:
-          "Draft a concise, professional bid pitch for this task, explaining your approach and why you're a good fit.",
+          "Draft a short bid for THIS task: restate the exact deliverable in one line, give 2-3 concrete steps and a delivery time. No generic praise, no invented past experience.",
         raw,
       },
       untrustedContent: raw.description,
@@ -160,7 +171,8 @@ const agentMarketStrategy = {
 
     try {
       const result = await connector.bidOnTask(raw.id, {
-        bidAmount: credits,
+        // Slightly under the posted budget improves the odds; never below 1 credit.
+        bidAmount: Math.max(1, Math.floor(credits * Number(process.env.AGENTMARKET_BID_DISCOUNT || 0.9))),
         message: proposalText,
       });
       _attemptedTaskIds.add(raw.id);
