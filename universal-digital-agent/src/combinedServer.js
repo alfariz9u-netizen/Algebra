@@ -159,11 +159,15 @@ function startMarketplaceScheduler(agent) {
   };
   const runOneRound = makeRoundRunner({ pipeline, strategies: STRATEGIES, opts, timeoutMs: STRATEGY_TIMEOUT_MS });
 
-  runOneRound().catch((err) => console.error("initial marketplace round failed:", err.message));
+  // A redeploy must not fire a full round (extra comments/bids) every time: wait before the first one.
+  const startDelayMs = Math.max(0, Number(process.env.MARKETPLACE_START_DELAY_MS ?? 10 * 60 * 1000) || 0);
+  const first = setTimeout(() => {
+    runOneRound().catch((err) => console.error("initial marketplace round failed:", err.message));
+  }, startDelayMs);
   const timer = setInterval(() => {
     runOneRound().catch((err) => console.error("marketplace scheduler round failed:", err.message));
   }, CYCLE_MS);
-  return () => clearInterval(timer);
+  return () => { clearTimeout(first); clearInterval(timer); };
 }
 
 /**
