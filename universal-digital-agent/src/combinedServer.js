@@ -263,6 +263,18 @@ async function main() {
   await agent.ready;
 
   const server = createServer(agent);
+  try {
+    const { createX402Handler, attachX402 } = require("./x402Seller");
+    const x = await createX402Handler(agent);
+    if (x.handler) {
+      attachX402(server, x.handler);
+      console.log(`[x402] selling Arabic summaries at POST /x402/summarize-ar — ${x.info.price} on ${x.info.network}${x.info.production ? " (MAINNET)" : " (testnet)"}`);
+    } else {
+      console.log(`[x402] disabled: ${x.reason}`);
+    }
+  } catch (err) {
+    console.error(`[x402] failed to start (non-fatal): ${err.message}`); // never takes the agent down
+  }
   server.listen(PORT, () => {
     console.log(`Combined server listening on port ${PORT} (A2A: POST /a2a, card: GET /.well-known/agent-card.json, health: GET /healthz).`);
     console.log(`Auto-run scheduler enabled: every ${Math.round(CYCLE_MS / 60000)}m, strategies: ${STRATEGIES.map((s) => s.connectorName).join(", ")}`);
