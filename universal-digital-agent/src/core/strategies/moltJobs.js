@@ -12,6 +12,8 @@
  * first — see docs/setup.md's note on the equivalent OpenTask/MoltMarket
  * gap before relying on this for unattended delivery).
  */
+const { scoreMoltJob, bidAmountFor, budgetOf } = require("../jobFit");
+
 const moltJobsStrategy = {
   connectorName: "moltJobs",
   // 10 free bids/month: at most this many per rolling 24h (raise with MOLTJOBS_MAX_BIDS_PER_DAY once credits are bought).
@@ -38,14 +40,19 @@ const moltJobsStrategy = {
       // unknown shape / endpoint hiccup: do not block discovery
     }
     const data = await connector.discoverJobs({ status: "OPEN" });
-    return Array.isArray(data) ? data : data.jobs || data.results || [];
+    const all = Array.isArray(data) ? data : data.jobs || data.results || [];
+    // Drop work an agent cannot deliver from text; best odds first (only a few bids per month exist).
+    const fit = all.filter((j) => scoreMoltJob(j).deliverable);
+    if (fit.length < all.length) console.log(`[moltJobs] ${all.length - fit.length} listing(s) skipped: not deliverable by an agent.`);
+    return fit.sort((a, b) => scoreMoltJob(b).probability - scoreMoltJob(a).probability);
   },
 
   toOpportunity: (raw) => ({
     id: raw.id,
     type: "moltjobs_job",
     rewardUsd: raw.budgetUsdc ?? raw.bidAmount ?? raw.reward ?? null,
-    successProbability: Number(process.env.MOLTJOBS_DEFAULT_BID_WIN_RATE || 0.4),
+    // Per-listing odds (budget band, competition, brief clarity) instead of one flat guess.
+    successProbability: scoreMoltJob(raw).probability,
     estimatedModelCostUsd: 0,
     platformFeeUsd: 0,
     riskLevel: "MEDIUM",
@@ -56,7 +63,7 @@ const moltJobsStrategy = {
     type: "communication",
     input: {
       context: `Open job on MoltJobs — Title: "${raw.title}". Description: ${raw.description || "n/a"}. Budget: ${raw.budgetUsdc ?? raw.bidAmount ?? "unspecified"} USDC.`,
-      goal: "Draft a concise, professional bid proposal for this job, explaining why you're a good fit.",
+      goal: "Draft a concise bid for THIS job: restate the exact deliverable in one line, say how you will do it in 2-3 concrete steps, give a delivery time, and name one assumption or question about the brief. No generic praise, no invented past experience.",
       raw,
     },
     untrustedContent: raw.description,
@@ -68,7 +75,7 @@ const moltJobsStrategy = {
   submitPermission: "SUBMIT_TASK",
   submit: (connector, raw, proposalText) =>
     connector.applyToJob(raw.id, {
-      bidAmount: raw.budgetUsdc ?? raw.bidAmount ?? 0,
+      bidAmount: bidAmountFor(raw) || (budgetOf(raw) ?? 0),
       message: proposalText,
     }),
 };
