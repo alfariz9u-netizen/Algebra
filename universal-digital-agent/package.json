@@ -20,7 +20,12 @@
   "dependencies": {},
   "optionalDependencies": {
     "@tetsuo-ai/marketplace-sdk": "^0.12.0",
-    "@solana/kit": "^2.0.0"
+    "@solana/kit": "^2.0.0",
+    "express": "latest",
+    "@coinbase/cdp-sdk": "latest",
+    "@x402/core": "latest",
+    "@x402/evm": "latest",
+    "@x402/express": "latest"
   },
   "license": "UNLICENSED",
   "private": true
