@@ -117,10 +117,12 @@ function makeRoundRunner({ pipeline, strategies, opts, timeoutMs }) {
         ]);
         if (cycle.status === "completed") {
           console.log(
-            `[cycle:${strategy.connectorName}] discovered=${cycle.discovered} accepted=${cycle.accepted} rejected=${cycle.rejected} skippedKnownDead=${cycle.skippedKnownDead}${cycle.skippedDuplicateContent ? ` skippedDuplicateContent=${cycle.skippedDuplicateContent}` : ""}${cycle.plan ? ` mode=${cycle.plan.mode}` : ""}${cycle.malformed ? ` malformed=${cycle.malformed}` : ""}`
+            `[cycle:${strategy.connectorName}] discovered=${cycle.discovered} accepted=${cycle.accepted} rejected=${cycle.rejected} skippedKnownDead=${cycle.skippedKnownDead}${cycle.skippedDuplicateContent ? ` skippedDuplicateContent=${cycle.skippedDuplicateContent}` : ""}${cycle.skippedStale ? ` skippedStale=${cycle.skippedStale}` : ""}${cycle.plan ? ` mode=${cycle.plan.mode}` : ""}${cycle.malformed ? ` malformed=${cycle.malformed}` : ""}`
           );
         } else if (cycle.status === "skipped_circuit_open") {
           console.log(`[cycle:${strategy.connectorName}] skipped — circuit open (${cycle.kind}), retry in ~${Math.round(cycle.retryAfterMs / 60000)}m`);
+        } else if (cycle.status === "idle_backoff") {
+          console.log(`[cycle:${strategy.connectorName}] idle — nothing new for ${cycle.idleCycles} cycles, polling every ${cycle.pollEvery}`);
         } else {
           console.log(`[cycle:${strategy.connectorName}] ${cycle.status}`);
         }
