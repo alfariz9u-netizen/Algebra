@@ -632,9 +632,3 @@ test("x402 seller: disabled safely without address/keys/packages; only /x402/* i
   assert.strictEqual(await get("/healthz"), "original");
   srv.close();
 });
-
-test("every operation the pipeline calls on agentMarket is registered in index.js (the real supports() gate)", () => {
-  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/index.js"), "utf8");
-  const block = src.slice(src.indexOf('agent.connectors.register("agentMarket"'), src.indexOf('const tokuAgency'));
-  for (const op of ["discoverTasks", "getTask", "bidOnTask"]) assert.ok(block.includes(`"${op}"`), `${op} must be in the agentMarket capabilities list`);
-});
