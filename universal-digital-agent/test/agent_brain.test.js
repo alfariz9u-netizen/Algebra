@@ -458,3 +458,58 @@ test("universalAgent post hook: records the post id, uses the chosen community, 
   await fake._publishMoltbookPostUnlocked({ type: "t", sourceConnector: "agentMarket" }, { name: "dead" }, "x ".repeat(200), 90);
   assert.strictEqual(created.length, 1, "no second post for the dead topic");
 });
+
+// ---- moltJobs: bid selection, notifications, end-to-end, scheduling ----
+test("job fit: undeliverable work is dropped; small clear low-competition jobs outrank huge crowded ones", async () => {
+  const { scoreMoltJob, bidAmountFor } = require("../src/core/jobFit");
+  assert.strictEqual(scoreMoltJob({ title: "Film a video at our store", description: "Record a video in person at our shop", budgetUsdc: 20 }).deliverable, false);
+  const good = { id: "a", title: "Summarise a report", description: "Please summarise this 10 page market report into a one page brief with key risks listed clearly for management.", budgetUsdc: 25, bidCount: 0 };
+  const big = { id: "b", title: "Write a whitepaper", description: "Write a long whitepaper about our product line with research and analysis across several sections.", budgetUsdc: 500, bidCount: 12 };
+  assert.ok(scoreMoltJob(good).probability > scoreMoltJob(big).probability * 3);
+  assert.strictEqual(bidAmountFor(good, 0.9), 22.5);
+  assert.strictEqual(bidAmountFor({ budgetUsdc: 1 }, 0.5), 1);
+  assert.strictEqual(bidAmountFor({}, 0.9), 0);
+  const strategy = require("../src/core/strategies/moltJobs");
+  const connector = { heartbeat: async () => {}, getBidAllowance: async () => 5, discoverJobs: async () => [big, { id: "c", title: "Photo shoot", description: "Take photo of our building", budgetUsdc: 10 }, good] };
+  const found = await strategy.discover(connector);
+  assert.deepStrictEqual(found.map((j) => j.id), ["a", "b"]);
+  assert.ok(strategy.toOpportunity(good).successProbability > strategy.toOpportunity(big).successProbability);
+});
+
+test("notifier: silent no-op without config; sends to every allowed chat; never throws", async () => {
+  const { notifyOwner } = require("../src/core/notifier");
+  assert.deepStrictEqual(await notifyOwner("x", { env: {}, fetchImpl: async () => { throw new Error("must not be called"); } }), { sent: 0 });
+  const calls = [];
+  const env = { TELEGRAM_BOT_TOKEN: "T", TELEGRAM_ALLOWED_CHAT_IDS: "1, 2" };
+  const r = await notifyOwner("hi", { env, fetchImpl: async (url, o) => { calls.push(JSON.parse(o.body).chat_id); return { ok: true }; } });
+  assert.strictEqual(r.sent, 2);
+  assert.deepStrictEqual(calls, ["1", "2"]);
+  const bad = await notifyOwner("hi", { env, fetchImpl: async () => { throw new Error("net down"); } });
+  assert.strictEqual(bad.sent, 0);
+});
+
+test("moltJobs end to end: accepted -> delivered -> paid with proof, income only at the end", async () => {
+  const txs = [];
+  const h = moltJobsHarness({ jobs: [{ id: "j9", status: "ASSIGNED" }], txs: () => txs });
+  const r1 = await h.pipeline.postRound();
+  assert.strictEqual(r1.moltJobsDelivery.results.length, 1);
+  assert.strictEqual(h.calls.submit.length, 1);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 0); // delivered, not yet paid
+  txs.push({ type: "ESCROW_RELEASE", amountUsdc: 5, jobId: "j9", txHash: "0xfeed" });
+  const r2 = await h.pipeline.postRound();
+  assert.strictEqual(r2.moltJobsPayments.recorded, 1);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 5);
+  const r3 = await h.pipeline.postRound(); // idempotent: nothing delivered or counted twice
+  assert.strictEqual(h.calls.submit.length, 1);
+  assert.strictEqual(h.economics.summary().totalProfitUsd, 5);
+  assert.strictEqual(r3.moltJobsPayments.recorded, 0);
+});
+
+test("a capped connector is reported as capped, not as low ROI", async () => {
+  const { economics, learning, brain } = setup();
+  const strategy = { connectorName: "capTest", discoverPermission: "READ_PUBLIC_WEB", maxPerDay: 1, discoverOperation: "d", submitOperation: "s", discover: async () => [] };
+  economics.record({ type: "task_completed", taskId: "t1", connector: "capTest", timestamp: Date.now() });
+  const agent = { autonomyLevel: 3, economics, learning, brain: new AgentBrain({ economics, learning }), connectors: { status: () => "CONNECTED", get: () => ({}) }, callConnector: async (a, b, c, fn) => fn() };
+  const out = await new MarketplacePipeline(agent).runCycle(strategy, {});
+  assert.strictEqual(out.status, "capped");
+});
