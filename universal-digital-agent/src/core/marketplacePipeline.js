@@ -2,6 +2,7 @@
 const LearningEngine = require("./learningEngine");
 
 const { normalizeOpportunity, rankOpportunities } = require("./opportunityEngine");
+const { notifyOwner } = require("./notifier");
 const riskEngine = require("./riskEngine");
 
 /**
@@ -181,7 +182,7 @@ class MarketplacePipeline {
     const plan = brain
       ? brain.planCycle(strategy, { maxOpportunities, minExpectedValue })
       : { run: true, maxOpportunities, minExpectedValue, realizationRate: 1, mode: "no_brain", reason: "" };
-    if (!plan.run) return { status: "skipped_low_roi", stage: "plan", mode: plan.mode, reason: plan.reason };
+    if (!plan.run) return { status: plan.mode === "capped" ? "capped" : "skipped_low_roi", stage: "plan", mode: plan.mode, reason: plan.reason };
     maxOpportunities = plan.maxOpportunities;
     minExpectedValue = plan.minExpectedValue;
 
@@ -403,6 +404,7 @@ class MarketplacePipeline {
       if (this.learning && this.learning.recordWin && !this.learning.isOpportunityDead(name, `won-${jobId}`)) {
         this.learning.recordWin(name); // the platform accepted our bid: a real win, counted once per job
         this.learning.markOpportunityDead(name, `won-${jobId}`, "win counted");
+        notifyOwner(`🎉 moltJobs: عرضك قُبل على الوظيفة ${j.title || jobId} (${jobId}). الوكيل سيبدأ التسليم الآن.`).catch(() => {});
       }
       results.push(await this._deliverOneMoltJob(name, jobId));
     }
@@ -439,6 +441,7 @@ class MarketplacePipeline {
       try { await this.agent.callConnector(name, "startJob", "SUBMIT_TASK", () => connector().startJob(jobId)); } catch { /* already started is fine */ }
       const submission = await this.agent.callConnector(name, "submitWork", "SUBMIT_TASK", () => connector().submitWork(jobId, { outputData: outcome.output }));
       retire("delivered");
+      notifyOwner(`📤 moltJobs: سُلّم العمل للوظيفة ${jobId}. بانتظار الإفراج عن الدفع.`).catch(() => {});
       if (this.learning) this.learning.recordSuccess(name, "submitWork");
       this.agent.economics.record({
         type: "task_completed",
@@ -492,6 +495,7 @@ class MarketplacePipeline {
       const r = this.agent.economics.recordPayment({ taskId, amountUsd, txSignature: String(txHash), network: "base", token: "usdc", from: tx.from || null, connector: name });
       if (!r.duplicate) recorded.push({ jobId, amountUsd, txHash });
     }
+    if (recorded.length) notifyOwner(`💰 moltJobs: دفعة مؤكدة بإثبات on-chain: ${recorded.map((r) => `$${r.amountUsd} (${r.txHash})`).join(", ")}`).catch(() => {});
     if (recorded.length) console.log(`[moltJobs] recorded ${recorded.length} confirmed payment(s): ${recorded.map((r) => `$${r.amountUsd}`).join(", ")}`);
     if (unproven.length) console.warn(`[moltJobs] ${unproven.length} credit(s) without an on-chain tx hash — NOT counted as income until proven.`);
     return { status: "completed", recorded: recorded.length, unproven: unproven.length, ignored: ignored.length };
