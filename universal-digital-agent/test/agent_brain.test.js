@@ -513,3 +513,75 @@ test("a capped connector is reported as capped, not as low ROI", async () => {
   const out = await new MarketplacePipeline(agent).runCycle(strategy, {});
   assert.strictEqual(out.status, "capped");
 });
+
+// ---- agentMarket: efficiency ----
+function stubAgent({ listings, events = [] }) {
+  const economics = new EconomicIntelligence({ strictRevenue: true, supabase: { enabled: false } });
+  for (const e of events) economics.record(e);
+  const learning = new LearningEngine({ supabase: { enabled: false } });
+  const calls = { drafts: 0, discover: 0 };
+  const agent = {
+    autonomyLevel: 3, economics, learning, brain: new AgentBrain({ economics, learning }),
+    connectors: { status: () => "CONNECTED", get: () => ({}) },
+    callConnector: async (a, b, c, fn) => fn(),
+    processTask: async () => { calls.drafts += 1; return { status: "failed", reason: "stub" }; },
+  };
+  return { agent, economics, learning, calls };
+}
+
+test("agentMarket: listings judged dead/duplicate are not re-scored or re-counted; quiet market is polled less", async () => {
+  const text = "Translate this article into French. It is about two pages about renewable energy policy in Europe.";
+  const listings = [
+    { id: "t1", title: "Translate", description: text, budget: 100 },
+    { id: "t2", title: "Translate", description: text, budget: 100 }, // same text re-posted
+  ];
+  const { agent, economics, learning, calls } = stubAgent({ listings });
+  learning.markOpportunityDead("agentMarket", "t1", "already handled");
+  let polls = 0;
+  const strategy = { connectorName: "agentMarket", adaptivePolling: true, discoverOperation: "d", submitOperation: "s", discoverPermission: "READ_PUBLIC_WEB",
+    discover: async () => { polls += 1; return listings; }, toOpportunity: (r) => ({ id: r.id, rewardUsd: 1, successProbability: 0.5, estimatedModelCostUsd: 0, platformFeeUsd: 0 }), toTask: (r) => ({ id: r.id, type: "communication", input: {} }), submit: async () => ({}) };
+  learning.recordFingerprint && learning.recordFingerprint("agentMarket", text);
+  const pipeline = new MarketplacePipeline(agent);
+  const first = await pipeline.runCycle(strategy, {});
+  const discoveredAfterFirst = economics.events.filter((e) => e.type === "task_discovered").length;
+  const second = await pipeline.runCycle(strategy, {});
+  assert.strictEqual(first.skippedKnownDead, 1);
+  assert.strictEqual(second.skippedStale, 1 + (first.skippedDuplicateContent || 0));
+  assert.ok(economics.events.filter((e) => e.type === "task_discovered").length - discoveredAfterFirst <= 1, "stale listings must not be re-counted");
+  assert.strictEqual(calls.drafts <= 1, true);
+  // three idle cycles in a row => backoff kicks in (every 2nd, then 4th cycle)
+  for (let i = 0; i < 3; i++) await pipeline.runCycle(strategy, {});
+  const before = polls;
+  const outcomes = [];
+  for (let i = 0; i < 4; i++) outcomes.push((await pipeline.runCycle(strategy, {})).status);
+  assert.ok(outcomes.includes("idle_backoff"));
+  assert.ok(polls - before < 4, "a quiet market must be polled less often");
+});
+
+test("agentMarket strategy: undeliverable tasks dropped, best odds first, bid a little under budget", async () => {
+  const strategy = require("../src/core/strategies/agentMarket");
+  const good = { id: "g", title: "Summarise report", description: "Please summarise this long market report into a one page brief listing the main risks for management.", budget: 100 };
+  const bad = { id: "b", title: "Photo", description: "Take a photo of our shop in person and upload it", budget: 100 };
+  const vague = { id: "v", title: "Help", description: "help me", budget: 100 };
+  const found = await strategy.discover({ discoverTasks: async () => [vague, bad, good] });
+  assert.deepStrictEqual(found.map((t) => t.id), ["g", "v"]);
+  let sent;
+  await strategy.submit({ bidOnTask: async (id, body) => { sent = body; return {}; } }, good, "my bid");
+  assert.strictEqual(sent.bidAmount, 90);
+  assert.strictEqual(strategy.adaptivePolling, true);
+  assert.ok(strategy.maxPerDay > 0);
+});
+
+test("agentMarket bid tracking: status mix is read, owner is told only on a transition to accepted", async () => {
+  const statuses = { a1: "open" };
+  const h = stubAgent({ listings: [], events: [{ type: "task_completed", taskId: "agentmarket-bid-a1", connector: "agentMarket", timestamp: Date.now() }] });
+  h.agent.connectors = { status: () => "CONNECTED", get: () => ({ getTask: async (id) => ({ id, status: statuses[id] }) }) };
+  const pipeline = new MarketplacePipeline(h.agent);
+  const r1 = await pipeline.trackAgentMarketBids();
+  assert.deepStrictEqual(r1.counts, { open: 1 });
+  statuses.a1 = "assigned";
+  const r2 = await pipeline.trackAgentMarketBids();
+  assert.deepStrictEqual(r2.counts, { assigned: 1 });
+  const r3 = await pipeline.trackAgentMarketBids(); // assigned is not polled again
+  assert.strictEqual(r3.checked, 0);
+});
