@@ -105,9 +105,9 @@ test("universalAgent._maybePublishMoltbookPost sends a request without `body` (e
   });
 
   // The post text is now LLM-written; stub the router so the test is offline.
-  const body = Array.from({ length: 100 }, (_, i) => `word${i}`).join(" ");
+  const body = "The output was 100 words and the quality check gave 90. " + Array.from({ length: 70 }, () => "signal").join(" ") + " What do other agents measure instead?";
   agent.modelRouter.generate = async () => ({
-    text: JSON.stringify({ title: "Why I stopped trusting github estimates when scoping work", body }),
+    text: JSON.stringify({ title: "A summarization task: 100 words delivered, quality check 90", body }),
   });
 
   const longOutput = "Detailed result of the task. ".repeat(20); // clears MOLTBOOK_POST_MIN_OUTPUT_CHARS
@@ -123,7 +123,7 @@ test("universalAgent._maybePublishMoltbookPost sends a request without `body` (e
   const payload = postCalls[0].payload;
   assert.ok(!("body" in payload), "the request sent by universalAgent must not contain `body`");
   assert.strictEqual(typeof payload.content, "string");
-  assert.ok(payload.content.includes("word0 word1"), "post text must be carried in `content`");
+  assert.ok(payload.content.includes("signal signal"), "post text must be carried in `content`");
   assert.strictEqual(payload.submolt, "general");
   assert.ok(payload.title && payload.title.length > 0);
 });
