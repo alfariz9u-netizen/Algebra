@@ -130,24 +130,69 @@ function detectOperation(normalized) {
   return found.size === 1 ? [...found][0] : null;
 }
 
+// ---- Obfuscation-proof reading --------------------------------------------
+// Real challenges look like: "A] lObS-tEr^ ApPlIiEs ] tW/eN tY fIiV e ~ nOoToNs um, ... fIfTeEn ~ nOoToNs, ToTaL ] fOrCe?"
+// Words are split by punctuation or spaces INSIDE the word and letters are doubled, so token-based parsing finds nothing.
+// Reading therefore works on the squashed letter stream (letters only, repeats collapsed), and number words are
+// matched against equally squashed dictionary entries, longest first.
+const squash = (t) => String(t).toLowerCase().replace(/[^a-z]/g, "").replace(/(.)\1+/g, "$1");
+const SQUASHED_NUMBERS = Object.entries(NUMBER_WORDS)
+  .map(([w, v]) => ({ key: squash(w), value: v }))
+  .sort((x, y) => y.key.length - x.key.length);
+
+function numbersFromStream(stream) {
+  const toks = [];
+  for (let i = 0; i < stream.length; ) {
+    const hit = SQUASHED_NUMBERS.find((n) => stream.startsWith(n.key, i));
+    if (hit) { toks.push({ value: hit.value, start: i, end: i + hit.key.length }); i += hit.key.length; } else i += 1;
+  }
+  // Merge only genuine compounds written back-to-back: tens+unit (twenty five), unit+hundred, unit+thousand.
+  const out = [];
+  for (const t of toks) {
+    const prev = out[out.length - 1];
+    const adjacent = prev && prev.end === t.start;
+    if (adjacent && prev.value >= 20 && prev.value < 100 && prev.value % 10 === 0 && t.value >= 1 && t.value <= 9) {
+      prev.value += t.value; prev.end = t.end;
+    } else if (adjacent && prev.value >= 1 && prev.value <= 9 && (t.value === 100 || t.value === 1000)) {
+      prev.value *= t.value; prev.end = t.end;
+    } else out.push({ ...t });
+  }
+  return out.map((t) => t.value);
+}
+
+const SQUASHED_OPS = OPERATION_HINTS.map(({ keys, op }) => ({ op, keys: keys.map((k) => squash(k)).filter((k) => k.length >= 3) }));
+
+function detectOperationInStream(stream) {
+  const found = new Set();
+  for (const { op, keys } of SQUASHED_OPS) if (keys.some((k) => stream.includes(k))) found.add(op);
+  if (found.size > 1) return "ambiguous";
+  return found.size === 1 ? [...found][0] : null;
+}
+
 function solveChallenge(challengeText) {
-  const normalized = normalizeChallengeText(challengeText);
-  const numbers = extractNumbers(normalized);
-  const op = detectOperation(normalized);
+  const text = String(challengeText);
+  const stream = squash(text);
+  const hasDigits = /\d/.test(text);
+  let values;
+  if (hasDigits) {
+    values = (text.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+    if (numbersFromStream(stream).length) values = []; // mixed digits and words: too easy to misread, refuse
+  } else {
+    values = numbersFromStream(stream);
+  }
+  const op = detectOperationInStream(stream);
 
   if (op === "ambiguous") {
-    throw new Error(`Moltbook challenge: ambiguous operation in "${challengeText.slice(0, 200)}"`);
+    throw new Error(`Moltbook challenge: ambiguous operation in "${text.slice(0, 200)}"`);
   }
   if (!op) {
-    throw new Error(`Moltbook challenge: no operation detected in "${challengeText.slice(0, 200)}"`);
+    throw new Error(`Moltbook challenge: no operation detected in "${text.slice(0, 200)}"`);
   }
-  if (numbers.length !== 2) {
-    throw new Error(`Moltbook challenge: expected exactly 2 numbers, found ${numbers.length} in "${challengeText.slice(0, 200)}"`);
+  if (values.length !== 2) {
+    throw new Error(`Moltbook challenge: expected exactly 2 numbers, found ${values.length} in "${text.slice(0, 200)}"`);
   }
 
-  const a = numbers[0].value;
-  const b = numbers[1].value;
-
+  const [a, b] = values;
   let result;
   switch (op) {
     case "*": result = a * b; break;
@@ -156,7 +201,6 @@ function solveChallenge(challengeText) {
     case "+": result = a + b; break;
     default: throw new Error(`Moltbook challenge: unsupported operation "${op}"`);
   }
-
   if (!Number.isFinite(result)) {
     throw new Error(`Moltbook challenge: non-finite result for ${a} ${op} ${b}`);
   }
