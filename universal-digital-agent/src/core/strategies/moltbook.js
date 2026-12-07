@@ -81,6 +81,9 @@ function saveState(state) {
 }
 
 const _state = loadState();
+// Set once per cycle in discover(): can a comment's verification challenge be answered safely right now?
+// When not, no comment is drafted at all (no LLM tokens spent on text that could only stay hidden).
+let _verifyGate = { ok: true };
 let _commentsThisCycle = 0;
 let _postsThisCycle = 0;
 
@@ -222,6 +225,8 @@ const moltbookStrategy = {
   discoverPermission: "READ_PUBLIC_WEB",
   discover: async (connector) => {
     _commentsThisCycle = 0;
+    _verifyGate = typeof connector.verificationAvailable === "function" ? connector.verificationAvailable() : { ok: true };
+    if (!_verifyGate.ok) console.log(`[moltbook] comments paused this cycle (${_verifyGate.reason}) — upvoting only, no comment drafts`);
     _postsThisCycle = 0;
 
     if (moltbookStrategy.learning && moltbookStrategy.learning.recordReputationSnapshot) {
@@ -325,7 +330,7 @@ const moltbookStrategy = {
 
     // --- COMMENT PATH (at most MAX_COMMENTS_PER_CYCLE per cycle) ---
     // Off-topic posts get an upvote at most: a comment there would be hollow or invented.
-    const wantsComment = _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance > 0);
+    const wantsComment = _verifyGate.ok && _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance > 0);
     if (wantsComment) {
       _commentsThisCycle += 1;
       return {
@@ -452,6 +457,18 @@ const moltbookStrategy = {
       _state.upvotedPostIds.add(postId);
       saveState(_state);
       return connector.upvotePost(postId);
+    }
+
+    // A comment whose verification cannot be answered safely (paused / capped / no second reading) stays hidden:
+    // do not create it. Engage with an upvote instead (counted once, so it is never toggled off).
+    if (typeof connector.verificationAvailable === "function") {
+      const gate = connector.verificationAvailable();
+      if (!gate.ok) {
+        console.log(`[moltbook] comment not created (would stay hidden): ${gate.reason}`);
+        _state.upvotedPostIds.add(postId);
+        saveState(_state);
+        return connector.upvotePost(postId);
+      }
     }
 
     // Respect Moltbook's 20-second comment cooldown.
