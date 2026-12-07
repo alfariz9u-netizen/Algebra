@@ -254,20 +254,20 @@ class MoltbookConnector {
    * and at most MOLTBOOK_MAX_VERIFY_PER_DAY attempts are made per day.
    */
   async solveChallengeSafe(challengeText) {
-    const now = Date.now();
-    if (this._verifyPausedUntil && this._verifyPausedUntil > now) throw new Error("verification paused after repeated wrong answers");
-    this._verifyDay = this._verifyDay && now - this._verifyDay.at < 24 * 3600 * 1000 ? this._verifyDay : { at: now, n: 0 };
-    const cap = Number(process.env.MOLTBOOK_MAX_VERIFY_PER_DAY || 8);
-    if (this._verifyDay.n >= cap) throw new Error(`verification attempts capped at ${cap}/day`);
-    if (!this._llmReader) throw new Error("no independent reading available to cross-check the answer");
+    const gate = this.verificationAvailable();
+    if (!gate.ok) throw new Error(gate.reason);
 
     const text = String(challengeText).slice(0, 600);
     let keyword = null;
     try { keyword = solveChallenge(text); } catch { keyword = null; }
 
+    // The two readings are independent: ask both at once (a challenge code expires, so latency matters).
+    const [partsOut, answerOut] = await Promise.allSettled([this._llmReader(text, "parts"), this._llmReader(text, "answer")]);
+
     let viaParts = null;
     try {
-      const raw = await this._llmReader(text, "parts");
+      if (partsOut.status !== "fulfilled") throw partsOut.reason;
+      const raw = partsOut.value;
       const m = String(raw || "").match(/\{[\s\S]*\}/);
       const parsed = m ? JSON.parse(m[0]) : null;
       const a = parsed && Number(parsed.a), b = parsed && Number(parsed.b), op = parsed && String(parsed.op || "");
@@ -282,16 +282,43 @@ class MoltbookConnector {
 
     let viaAnswer = null;
     try {
-      const raw = await this._llmReader(text, "answer");
+      if (answerOut.status !== "fulfilled") throw answerOut.reason;
+      const raw = answerOut.value;
       const m = String(raw || "").trim().match(/^-?\d+(?:\.\d+)?$/);
       if (m) viaAnswer = Number(m[0]).toFixed(2);
     } catch { viaAnswer = null; }
 
     if (!viaParts || !viaAnswer || viaParts !== viaAnswer || (keyword && keyword !== viaParts)) {
-      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword})`);
+      // The puzzle itself is logged so a refusal can be judged from evidence (it is a public arithmetic puzzle).
+      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword}) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
     }
-    this._verifyDay.n += 1;
+    this._verifyWindow().n += 1;
+    this._lastChallenge = { text, answer: viaParts, at: Date.now() };
     return viaParts;
+  }
+
+  /** Rolling 24h window of verification activity: n = answers submitted, wrong = answers Moltbook rejected. */
+  _verifyWindow(now = Date.now()) {
+    if (!this._verifyDay || now - this._verifyDay.at >= 24 * 3600 * 1000) this._verifyDay = { at: now, n: 0, wrong: 0 };
+    return this._verifyDay;
+  }
+
+  /**
+   * Can a challenge be answered safely right now? Callers check this BEFORE creating content: a comment/post whose
+   * challenge cannot be answered stays hidden, so creating it is wasted work (and noise on the platform).
+   * What is limited is WRONG answers (MOLTBOOK_MAX_WRONG_PER_DAY, default 3; two in a row pause for 6h) — not
+   * correct ones — plus a generous total cap (MOLTBOOK_MAX_VERIFY_PER_DAY, default 48).
+   */
+  verificationAvailable() {
+    const now = Date.now();
+    if (!this._llmReader) return { ok: false, reason: "no independent reading available to cross-check the answer" };
+    if (this._verifyPausedUntil && this._verifyPausedUntil > now) return { ok: false, reason: "verification paused after repeated wrong answers" };
+    const w = this._verifyWindow(now);
+    const maxWrong = Number(process.env.MOLTBOOK_MAX_WRONG_PER_DAY || 3);
+    if (w.wrong >= maxWrong) return { ok: false, reason: `verification stopped for today after ${w.wrong} wrong answers` };
+    const cap = Number(process.env.MOLTBOOK_MAX_VERIFY_PER_DAY || 48);
+    if (w.n >= cap) return { ok: false, reason: `verification attempts capped at ${cap}/day` };
+    return { ok: true };
   }
 
   _headers(extra = {}) {
@@ -469,9 +496,15 @@ class MoltbookConnector {
     try {
       const out = await this._unwrap(response, "POST /verify");
       this._wrongStreak = 0;
+      console.log(`[moltbook] verification accepted (answer ${answer})`);
+      this._lastChallenge = null;
       return out;
     } catch (err) {
       if (/incorrect answer/i.test(String(err.message))) {
+        this._verifyWindow().wrong += 1;
+        const lc = this._lastChallenge;
+        if (lc) console.warn(`[moltbook] WRONG answer ${lc.answer} for puzzle="${lc.text.replace(/\s+/g, " ").slice(0, 320)}"`);
+        this._lastChallenge = null;
         this._wrongStreak = (this._wrongStreak || 0) + 1;
         if (this._wrongStreak >= 2) {
           this._verifyPausedUntil = Date.now() + 6 * 3600 * 1000;
