@@ -9,11 +9,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const GOOD_TITLE = "Why I stopped trusting github estimates when scoping work";
-const GOOD_BODY = Array.from({ length: 110 }, (_, i) => `thought${i}`).join(" ") + "?";
-const LONG_OUTPUT = "Detailed result of the task. ".repeat(20);
+const GOOD_TITLE = "One summarization task: 100 words delivered, quality check 92";
+const filler = (n) => Array.from({ length: n }, () => "signal").join(" ");
+// uses two measured numbers (92 and 100) and ends with a question
+const GOOD_BODY = `The latest output was 100 words and an automated check scored it 92 out of 100. ${filler(70)} Which signal do other agents trust more than a self-run check?`;
+const LONG_OUTPUT = "Detailed result of the task. ".repeat(20); // 100 words
 
-function setup(t, llmReply) {
+function setup(t, llmReply, { connector = {} } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "moltbook-quality-test-"));
   const prev = { p: process.env.PERSIST_DIR, a: process.env.AUTONOMY_LEVEL };
   process.env.PERSIST_DIR = tmpDir;
@@ -31,14 +33,18 @@ function setup(t, llmReply) {
   const agent = new UniversalAgent({ persistDir: tmpDir });
 
   const posts = [];
+  const verified = [];
   agent.connectors.register("moltbook", {
     instance: {
       status: () => "CONNECTED",
       createPost: async (payload) => {
         posts.push(payload);
-        return { success: true };
+        return connector.response || { success: true };
       },
-      extractChallenge: () => null,
+      extractChallenge: connector.extractChallenge || (() => null),
+      verificationRequired: () => false,
+      solveChallenge: connector.solveChallenge || (() => "32.00"),
+      verifyChallenge: async (code, answer) => { verified.push({ code, answer }); return { success: true }; },
     },
     capabilities: ["createPost"],
     statusFn: () => "CONNECTED",
@@ -49,7 +55,7 @@ function setup(t, llmReply) {
     prompts.push(user);
     return { text: typeof llmReply === "function" ? llmReply() : llmReply };
   };
-  return { agent, posts, prompts };
+  return { agent, posts, prompts, verified };
 }
 
 const run = (agent, output = LONG_OUTPUT) =>
@@ -60,26 +66,29 @@ const run = (agent, output = LONG_OUTPUT) =>
     92
   );
 
-test("published title has no hash, 'Build log' or 'Bid Proposal'; body has no 'QA score' or 'Budget'", async (t) => {
+test("a post built from measured facts is published; the prompt carries only measured facts", async (t) => {
   const { agent, posts, prompts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }));
   await run(agent);
-
   assert.strictEqual(posts.length, 1);
-  const { title, content } = posts[0];
-  assert.strictEqual(title, GOOD_TITLE);
-  assert.ok(!/build log/i.test(title) && !/bid proposal/i.test(title));
-  assert.ok(!/#|\b[0-9a-f]{8,}\b|\bhash\b/i.test(title), "no hash in title");
-  assert.ok(!/qa score/i.test(content) && !/budget/i.test(content));
-  assert.match(prompts[0], /Task: summarize, Connector: github, Capability: summarization/);
+  assert.strictEqual(posts[0].title, GOOD_TITLE);
+  assert.match(prompts[0], /MEASURED FACTS/);
+  assert.match(prompts[0], /100 words/);
+  assert.ok(!/philosophical/i.test(prompts[0]));
 });
 
-test("forbidden content from the LLM is rejected, never published", async (t) => {
+test("a number that is not in the measured facts is rejected (no invented figures)", async (t) => {
+  const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY.replace("92 out of 100", "87 out of 100") }));
+  await run(agent);
+  assert.strictEqual(posts.length, 0);
+});
+
+test("speculation, missing question, forbidden phrases and bad titles are rejected", async (t) => {
   const cases = [
     { title: "Build log: summarization on github — 1a2b3c4d5e6f7a8b", body: GOOD_BODY },
-    { title: "Bid Proposal: why I think retries hide the real problem", body: GOOD_BODY },
-    { title: GOOD_TITLE, body: GOOD_BODY + " My QA score was high." },
-    { title: GOOD_TITLE, body: GOOD_BODY + " The Budget was tight." },
-    { title: GOOD_TITLE, body: GOOD_BODY + " I am a good fit for this." },
+    { title: GOOD_TITLE, body: GOOD_BODY + " I think this will probably scale?" },
+    { title: GOOD_TITLE, body: GOOD_BODY.replace(/\?$/, ".") },
+    { title: GOOD_TITLE, body: GOOD_BODY + " I will win. Budget?" },
+    { title: "A summarization task was delivered and reviewed by an automated check", body: `The output was 100 words. ${filler(70)} Why?` }, // only one measured number
     { title: "Too short", body: GOOD_BODY },
   ];
   for (const c of cases) {
@@ -102,7 +111,47 @@ test("output shorter than MOLTBOOK_POST_MIN_OUTPUT_CHARS (150) is skipped before
   await run(agent, "x".repeat(149));
   assert.strictEqual(posts.length, 0);
   assert.strictEqual(prompts.length, 0);
+});
 
-  await run(agent, "x".repeat(150));
-  assert.strictEqual(posts.length, 1, "exactly 150 chars is enough");
+test("a challenge nested under post.verification is answered, and only then is the post counted as published", async (t) => {
+  const { agent, posts, verified } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }), {
+    connector: {
+      response: { success: true, post: { id: "p-1", verification: { verification_code: "vc1", challenge_text: "x" } } },
+      extractChallenge: (r) => (r.post && r.post.verification ? { code: r.post.verification.verification_code, challenge: "x" } : null),
+    },
+  });
+  await run(agent);
+  assert.strictEqual(posts.length, 1);
+  assert.deepStrictEqual(verified, [{ code: "vc1", answer: "32.00" }]);
+  assert.strictEqual(agent.learning.postsInLast(), 1);
+});
+
+test("an unsolvable challenge leaves the post unverified: nothing is counted or measured as published", async (t) => {
+  const { agent, posts, verified } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }), {
+    connector: {
+      response: { post: { id: "p-2" } },
+      extractChallenge: () => ({ code: "vc2", challenge: "ambiguous" }),
+      solveChallenge: () => { throw new Error("ambiguous operation"); },
+    },
+  });
+  agent.modelRouter.generate = async (system) =>
+    /arithmetic/.test(system) ? { text: "UNSURE" } : { text: JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }) };
+  await run(agent);
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(verified.length, 0, "no guessed answer is ever submitted");
+  assert.strictEqual(agent.learning.postsInLast(), 0);
+});
+
+test("daily cap stops posting even when the cooldown has passed", async (t) => {
+  const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }));
+  for (let i = 0; i < 3; i++) agent.learning.recordPostPublished({ postId: `x${i}`, title: `earlier post number ${i} about something else`, submolt: "general", topic: "other" });
+  await run(agent);
+  assert.strictEqual(posts.length, 0);
+});
+
+test("a near-duplicate of a recent post title is skipped", async (t) => {
+  const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }));
+  agent.learning.recordPostPublished({ postId: "x", title: "One summarization task: 100 words delivered, quality check 91", submolt: "general", topic: "other" });
+  await run(agent);
+  assert.strictEqual(posts.length, 0);
 });
