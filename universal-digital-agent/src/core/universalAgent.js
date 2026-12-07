@@ -740,23 +740,9 @@ class UniversalAgent {
     return facts;
   }
 
-  /**
-   * Verification answers: the strict deterministic solver first (it refuses ambiguous texts). Only if it refuses is the
-   * model asked, and its reply must be a bare number — otherwise we leave the post pending rather than guess.
-   */
+  /** Verification answers: strict deterministic solver, then the validated model reader inside the connector. */
   async _solveMoltbookChallenge(moltbook, challengeText) {
-    try {
-      return moltbook.solveChallenge(challengeText);
-    } catch (detErr) {
-      const generated = await this.modelRouter.generate(
-        "You solve short obfuscated arithmetic word problems. Reply with ONLY the numeric answer with two decimals (e.g. 32.00), or the single word UNSURE.",
-        `Problem (letters may be mixed-case or repeated, ignore the decoration):\n${String(challengeText).slice(0, 600)}`,
-        "default"
-      );
-      const m = String(generated.text || "").trim().match(/^-?\d+(?:\.\d+)?$/);
-      if (!m) throw new Error(`could not solve challenge safely (${detErr.message})`);
-      return Number(m[0]).toFixed(2);
-    }
+    return moltbook.solveChallengeSafe ? moltbook.solveChallengeSafe(challengeText) : moltbook.solveChallenge(challengeText);
   }
 
   async _qaGrade(taskId, deliverableText, producingCapability) {
