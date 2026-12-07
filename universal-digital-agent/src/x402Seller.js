@@ -6,7 +6,7 @@
  * SAFE BY DEFAULT: does nothing unless X402_PAY_TO is set AND the optional packages are installed.
  * Receive-only: needs only an address, never a private key. Testnet (Base Sepolia) until X402_ENV=production.
  *
- * Env:  X402_PAY_TO (0x… receiving address)   CDP_API_KEY_ID / CDP_API_KEY_SECRET (Coinbase facilitator)
+ * Env:  PAYMENT_WALLET_BASE (0x… receiving address; X402_PAY_TO overrides it)   CDP_API_KEY_ID / CDP_API_KEY_SECRET (Coinbase facilitator)
  *       X402_ENV (development|production, default development)   X402_PRICE (default "$0.01")
  *       X402_NETWORK (default eip155:84532 on development, eip155:8453 on production)
  *       X402_MAX_PER_DAY (default 200)   X402_MAX_INPUT_CHARS (default 6000)
@@ -16,21 +16,42 @@ const { handleSummary } = require("./services/arabicSummary");
 const ROUTE = "/x402/summarize-ar";
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
-function optionalRequire(name) {
-  try { return require(name); } catch { return null; }
+/**
+ * Loads an optional package and says WHY it failed. "Not installed" and "installed but cannot be loaded" (for example an
+ * ESM-only build or a missing export) need different fixes, and a silent null made them indistinguishable.
+ */
+async function loadOptional(name, failures) {
+  try { return require(name); } catch (e1) {
+    const notFound = e1 && e1.code === "MODULE_NOT_FOUND" && String(e1.message).includes(`'${name}'`);
+    if (notFound) { failures.push(`${name}: not installed`); return null; }
+    try {
+      const ns = await import(name);
+      return ns && ns.default && typeof ns.default === "object" && !ns.createX402Server && !ns.paymentMiddlewareFromHTTPServer ? { ...ns.default, ...ns } : ns;
+    } catch (e2) {
+      failures.push(`${name}: ${(e2 && (e2.code || e2.name)) || "error"} ${String((e2 && e2.message) || e2).split("\n")[0].slice(0, 160)}`);
+      return null;
+    }
+  }
 }
 
 /** @returns {Promise<{handler: Function|null, reason?: string, info?: object}>} */
 async function createX402Handler(agent, { env = process.env, deps = {} } = {}) {
-  const payTo = String(env.X402_PAY_TO || "").trim();
-  if (!payTo) return { handler: null, reason: "X402_PAY_TO not set" };
-  if (!ADDRESS_RE.test(payTo)) return { handler: null, reason: "X402_PAY_TO is not a valid 0x… EVM address" };
+  // One wallet for everything: X402_PAY_TO is optional and falls back to PAYMENT_WALLET_BASE, the address the
+  // payment watcher already monitors — so what is received is exactly what gets recorded as income.
+  const payTo = String(env.X402_PAY_TO || env.PAYMENT_WALLET_BASE || "").trim();
+  if (!payTo) return { handler: null, reason: "X402_PAY_TO / PAYMENT_WALLET_BASE not set" };
+  if (!ADDRESS_RE.test(payTo)) return { handler: null, reason: "X402_PAY_TO / PAYMENT_WALLET_BASE is not a valid 0x… EVM address" };
+  if (env.X402_PAY_TO && env.PAYMENT_WALLET_BASE && env.X402_PAY_TO.trim().toLowerCase() !== env.PAYMENT_WALLET_BASE.trim().toLowerCase()) {
+    console.warn("[x402] WARNING: X402_PAY_TO differs from PAYMENT_WALLET_BASE — payments will arrive at X402_PAY_TO but the payment watcher will not record them as income.");
+  }
   if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) return { handler: null, reason: "CDP_API_KEY_ID / CDP_API_KEY_SECRET not set" };
 
-  const express = deps.express || optionalRequire("express");
-  const cdp = deps.cdp || optionalRequire("@coinbase/cdp-sdk/x402");
-  const x402Express = deps.x402Express || optionalRequire("@x402/express");
-  if (!express || !cdp || !x402Express) return { handler: null, reason: "x402 packages not installed (express, @coinbase/cdp-sdk, @x402/express)" };
+  const failures = [];
+  const expressMod = deps.express || (await loadOptional("express", failures));
+  const express = expressMod && typeof expressMod !== "function" && typeof expressMod.default === "function" ? expressMod.default : expressMod;
+  const cdp = deps.cdp || (await loadOptional("@coinbase/cdp-sdk/x402", failures));
+  const x402Express = deps.x402Express || (await loadOptional("@x402/express", failures));
+  if (!express || !cdp || !x402Express) return { handler: null, reason: `x402 packages unavailable — ${failures.join("; ") || "unknown"}` };
 
   const production = env.X402_ENV === "production";
   const network = env.X402_NETWORK || (production ? "eip155:8453" : "eip155:84532");
