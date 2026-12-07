@@ -361,7 +361,9 @@ const moltbookStrategy = {
       };
     }
 
-    // Fallback: upvote-only (no LLM call).
+    // Fallback: upvote-only. submit() sees this flag and only upvotes: the drafted sentence is NEVER published
+    // (it used to be posted as a comment such as "Your upvote has been noted", which is hollow and misleading).
+    raw.__upvoteOnly = true;
     return {
       id: `moltbook-upvote-${raw.id}`,
       type: "communication",
@@ -425,6 +427,12 @@ const moltbookStrategy = {
       return response;
     }
 
+    if (raw.__upvoteOnly) {
+      _state.upvotedPostIds.add(postId);
+      saveState(_state);
+      return connector.upvotePost(postId);
+    }
+
     // --- COMMENT path ---
     if (_state.commentedPostIds.has(postId)) {
       _state.upvotedPostIds.add(postId);
@@ -463,8 +471,13 @@ const moltbookStrategy = {
 
     const challenge = connector.extractChallenge(commentResponse);
     if (challenge) {
-      const answer = connector.solveChallenge(challenge.challenge);
-      await connector.verifyChallenge(challenge.code, answer);
+      try {
+        const answer = connector.solveChallenge(challenge.challenge);
+        await connector.verifyChallenge(challenge.code, answer);
+      } catch (err) {
+        // Refusing to guess is deliberate (see solveChallenge); the comment stays pending rather than risk a wrong answer.
+        console.warn(`[moltbook] comment verification not completed: ${err.message}`);
+      }
     }
     return commentResponse;
   },
