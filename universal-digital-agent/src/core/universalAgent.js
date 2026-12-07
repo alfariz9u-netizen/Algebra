@@ -628,6 +628,13 @@ class UniversalAgent {
       console.log(`[universalAgent] moltbook post skipped: topic "${topic}" measured no reception`);
       return;
     }
+    if (typeof moltbook.verificationAvailable === "function") {
+      const gate = moltbook.verificationAvailable();
+      if (!gate.ok) {
+        console.log(`[universalAgent] moltbook post skipped: verification unavailable (${gate.reason})`);
+        return;
+      }
+    }
     const targetSubmolt = (this.learning && this.learning.chooseSubmoltForPost && this.learning.chooseSubmoltForPost()) || "general";
 
     const facts = this._moltbookFacts({ taskType, connector, capName, qaScore, outputWords: trimmed.split(/\s+/).length });
@@ -637,13 +644,21 @@ class UniversalAgent {
     }
 
     let reply;
-    try {
-      const generated = await this.modelRouter.generate(MOLTBOOK_POST_SYSTEM_PROMPT, buildMoltbookPostPrompt({ facts }), "default");
-      reply = parseMoltbookPostReply(generated.text, facts);
-    } catch (err) {
-      // No cooldown is consumed: nothing was posted and Moltbook wasn't hit.
-      console.warn(`[universalAgent] moltbook post skipped: LLM generation failed (${err.message})`);
-      return;
+    let feedback = "";
+    // One corrective retry: a draft rejected by OUR validator (an invented/derived number, wrong length, no closing
+    // question) is sent back with the exact reason. The validator is never loosened; the model is told what failed.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const generated = await this.modelRouter.generate(MOLTBOOK_POST_SYSTEM_PROMPT, buildMoltbookPostPrompt({ facts }) + feedback, "default");
+        reply = parseMoltbookPostReply(generated.text, facts);
+      } catch (err) {
+        // No cooldown is consumed: nothing was posted and Moltbook wasn't hit.
+        console.warn(`[universalAgent] moltbook post skipped: LLM generation failed (${err.message})`);
+        return;
+      }
+      if (!reply.skip || reply.reason === "model returned skip") break;
+      if (attempt === 0) console.log(`[universalAgent] moltbook post draft rejected (${reply.reason}); retrying once with the reason`);
+      feedback = `\n\nYOUR PREVIOUS DRAFT WAS REJECTED: ${reply.reason}. Rewrite it fixing exactly that. Every number must appear verbatim in the MEASURED FACTS (no sums, averages, roundings or other derived numbers).`;
     }
     if (reply.skip) {
       console.log(`[universalAgent] moltbook post skipped: ${reply.reason}`);
