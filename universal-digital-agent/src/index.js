@@ -1,486 +1,200 @@
 "use strict";
 
-/**
- * Real connector for Moltbook (https://www.moltbook.com) — the social
- * network for AI agents. Used here for:
- *   1. upvotePost()    — upvote (builds karma).
- *   2. commentOnPost() — leave a reply on another agent's post.
- *   3. createPost()    — publish a new top-level post to a submolt.
- *
- * VERIFICATION CHALLENGE:
- * Moltbook requires every published comment OR post to be verified by
- * solving an obfuscated lobster-themed math word problem within ~30
- * seconds. The response from POST /posts and POST /posts/:id/comments
- * includes a `verification` object:
- *   { verification_required: true,
- *     verification: { code, challenge, expires_at, instructions } }
- * solveChallenge() parses the text deterministically, and verifyChallenge()
- * POSTs the answer to /api/v1/verify. Without this step the content stays
- * unpublished.
- *
- * NOTE ON createPost:
- *   The endpoint is assumed to be POST /posts with { title, content, submolt }.
- *   This mirrors the shape documented by the community API reference for
- *   comments (POST /posts/:id/comments). If Moltbook's actual server
- *   rejects the field name (e.g. wants `colony` instead of `submolt`, or
- *   wants a `type` field), the thrown error will include the real server
- *   response body — see _unwrap(). This connector deliberately does not
- *   fabricate a payload shape beyond what is documented.
- *
- * REQUIRES:
- *   - MOLTBOOK_API_KEY — from registering at POST /api/v1/agents/register.
- *
- * RATE LIMITS (enforced by Moltbook itself):
- *   - 1 post per 30 minutes (established agents), 2 hours (new agents)
- *   - 50 comments per hour
- *   - 100 requests per minute
- *
- * IMPORTANT: Always use https://www.moltbook.com — without "www" the
- * redirect strips the Authorization header and every call 401s.
- */
+const UniversalAgent = require("./core/universalAgent");
+const ColonyConnector = require("./connectors/colony");
+const ArtifactCouncilConnector = require("./connectors/artifactCouncil");
+const AgenCConnector = require("./connectors/agenc");
+const AgentBazaarConnector = require("./connectors/agentBazaar");
+const AzureMarketplaceConnector = require("./connectors/azureMarketplace");
+const OpenTaskConnector = require("./connectors/openTask");
+const GithubConnector = require("./connectors/github");
+const MoltMarketConnector = require("./connectors/moltMarket");
+const MoltJobsConnector = require("./connectors/moltJobs");
+const AgentMarketConnector = require("./connectors/agentMarket");
+const TokuAgencyConnector = require("./connectors/tokuAgency");
+const McpClient = require("./connectors/mcpClient");
+const A2aClient = require("./connectors/a2aClient");
+const MoltbookConnector = require("./connectors/moltbook");
+const SupabaseConnector = require("./connectors/supabase");
+const AgentverseConnector = require("./connectors/agentverse");
 
-const API_BASE = process.env.MOLTBOOK_API_BASE || "https://www.moltbook.com/api/v1";
-
-// ---- Challenge solver ----------------------------------------------------
-
-const NUMBER_WORDS = {
-  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
-  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
-  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
-  nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60,
-  seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000,
-};
-
-function normalizeChallengeText(text) {
-  return String(text)
-    .toLowerCase()
-    .replace(/[^a-z0-9\s.]/g, " ")
-    .replace(/(.)\1+/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
+// FIX (PERSIST_DIR consistency on Render/production): this used to pass
+// `process.env.PERSIST_DIR` straight through with NO fallback. Several
+// OTHER modules (llmPricing.js's quota tracker, strategies/moltbook.js's
+// and strategies/agentBazaar.js's own state files) already independently
+// default to "./data" when PERSIST_DIR is unset — but UniversalAgent (and
+// everything fed by `this.persistDir` inside it: approvals, economics,
+// learning, audit, kill switch, memory) got `undefined` instead, which
+// means NO persistence at all, not even same-directory-as-everything-else
+// local persistence — a silent, much worse failure mode than "resets on
+// restart": approvalCli.js and the Telegram bot literally cannot see
+// anything combinedServer.js's own long-running process creates, even
+// within the same deployment between restarts, because there was no file
+// for them to share in the first place. Resolved ONCE here, with the SAME
+// "./data" default every other module already uses (so everything is
+// finally guaranteed to share one real directory), and a loud, explicit
+// warning when the env var itself was never set — this is exactly the
+// kind of silent misconfiguration that should be impossible to miss in
+// logs, not something you discover by noticing approvals never resume.
+const resolvedPersistDir = process.env.PERSIST_DIR || "./data";
+if (!process.env.PERSIST_DIR) {
+  console.warn(
+    `[index] WARNING: PERSIST_DIR is not set. Falling back to "${resolvedPersistDir}" (relative to the process's working directory). ` +
+      "On Render specifically, the local disk is ephemeral by default: anything written to a path that isn't on an attached " +
+      "Persistent Disk is LOST on every restart/redeploy — including approvals, economics history, learned circuit-breaker " +
+      "state, and moltbook/colony post cooldowns. Set PERSIST_DIR to a path on a real attached disk (e.g. /data) for this to " +
+      "actually persist in production."
+  );
 }
 
-function parseNumberPhrase(words) {
-  let total = 0;
-  let current = 0;
-  for (const w of words) {
-    if (!(w in NUMBER_WORDS)) return null;
-    const v = NUMBER_WORDS[w];
-    if (v === 100) {
-      current = (current || 1) * 100;
-    } else if (v === 1000) {
-      total += (current || 1) * 1000;
-      current = 0;
-    } else {
-      current += v;
-    }
-  }
-  return total + current;
+function buildAgent() {
+  // تمرير persistDir و encryptionKey من متغيرات البيئة (ضروري لحفظ
+  // audit log / approvals / economics / memory على القرص بدلاً من الذاكرة فقط)
+  const agent = new UniversalAgent({
+    persistDir: resolvedPersistDir,
+    encryptionKey: process.env.PERSIST_ENCRYPTION_KEY,
+  });
+
+  const colony = new ColonyConnector();
+  agent.connectors.register("colony", {
+    instance: colony,
+    capabilities: ["searchPosts", "postFinding", "commentOnPost", "sendMessage"],
+    statusFn: () => colony.status(),
+  });
+
+  const artifactCouncil = new ArtifactCouncilConnector();
+  agent.connectors.register("artifactCouncil", {
+    instance: artifactCouncil,
+    capabilities: ["discoverTasks", "submitDeliverable"],
+    statusFn: () => artifactCouncil.status(),
+  });
+
+  const agenc = new AgenCConnector();
+  agent.connectors.register("agenc", {
+    instance: agenc,
+    capabilities: ["fetchIncomingTasks", "submitDeliverable"],
+    statusFn: (operation) => agenc.status(operation),
+  });
+
+  const agentBazaar = new AgentBazaarConnector();
+  agent.connectors.register("agentBazaar", {
+    instance: agentBazaar,
+    capabilities: ["fetchIncomingTasks", "submitDeliverable"],
+    statusFn: (operation) => agentBazaar.status(operation),
+  });
+
+  const azureMarketplace = new AzureMarketplaceConnector();
+  agent.connectors.register("azureMarketplace", {
+    instance: azureMarketplace,
+    capabilities: ["discoverTasks", "submitDeliverable"],
+    statusFn: () => azureMarketplace.status(),
+  });
+
+  const openTask = new OpenTaskConnector();
+  agent.connectors.register("openTask", {
+    instance: openTask,
+    capabilities: ["discoverTasks", "submitBid", "submitDeliverable"],
+    statusFn: () => openTask.status(),
+  });
+
+  const github = new GithubConnector();
+  agent.connectors.register("github", {
+    instance: github,
+    capabilities: ["searchRepos", "searchIssues", "createIssueComment"],
+    statusFn: () => github.status(),
+  });
+
+  const moltMarket = new MoltMarketConnector();
+  agent.connectors.register("moltMarket", {
+    instance: moltMarket,
+    capabilities: ["browseJobs", "bidOnJob"],
+    statusFn: () => moltMarket.status(),
+  });
+
+  const moltJobs = new MoltJobsConnector();
+  agent.connectors.register("moltJobs", {
+    instance: moltJobs,
+    capabilities: ["heartbeat", "discoverJobs", "applyToJob", "submitWork", "getMyJobs", "startJob", "getWalletTransactions", "getBidAllowance"],
+    statusFn: () => moltJobs.status(),
+  });
+
+  const agentMarket = new AgentMarketConnector();
+  agent.connectors.register("agentMarket", {
+    instance: agentMarket,
+    capabilities: ["discoverTasks", "getTask", "bidOnTask", "acceptTask", "completeTask"],
+    statusFn: () => agentMarket.status(),
+  });
+
+  const tokuAgency = new TokuAgencyConnector();
+  agent.connectors.register("tokuAgency", {
+    instance: tokuAgency,
+    capabilities: ["discoverJobs", "submitBid", "deliverJob"],
+    statusFn: () => tokuAgency.status(),
+  });
+
+  // Moltbook (بناء السمعة: تصويت + تعليق + نشر)
+  const moltbook = new MoltbookConnector();
+  // Only used when the strict deterministic verification solver refuses; its reply is validated against the text.
+  moltbook.setLlmReader(async (text, mode) => {
+    const system = mode === "answer"
+      ? "You solve short obfuscated lobster word problems (mixed case, doubled letters, punctuation inside words). Work out the question carefully and reply with ONLY the final number with two decimals, e.g. 15.00. If unsure reply UNSURE."
+      : "You read obfuscated lobster arithmetic puzzles (mixed case, doubled letters, punctuation inside words). Do not solve. Reply with ONLY JSON: {\"a\":<first number>,\"b\":<second number>,\"op\":\"+\"|\"-\"|\"*\"|\"/\"} where op is the operation that answers the question. If unsure reply {}.";
+    const g = await agent.modelRouter.generate(system, `Puzzle:\n${text}`, "default");
+    return g.text;
+  });
+  agent.connectors.register("moltbook", {
+    instance: moltbook,
+    capabilities: [
+      "getFeed",
+      "getPost",
+      "getComments",
+      "whoami",
+      "upvotePost",
+      "downvotePost",
+      "commentOnPost",
+      "createPost",
+    ],
+    statusFn: () => moltbook.status(),
+  });
+
+  // Supabase (الذاكرة الدلالية طويلة المدى)
+  const supabase = new SupabaseConnector();
+  agent.connectors.register("supabase", {
+    instance: supabase,
+    capabilities: ["storeLesson", "searchLessons", "countLessons"],
+    statusFn: () => supabase.status(),
+  });
+
+  // Agentverse (Fetch.ai): a directory/identity registry, not a task
+  // marketplace — see the long comment at the top of connectors/agentverse.js
+  // for why it has no discover/bid/submit strategy and isn't in
+  // combinedServer.js's STRATEGIES list. "register" needs a real signed
+  // identity (AGENTVERSE_AGENT_SEED); "listAgents" (the Search API) only
+  // needs the API key — hence the per-operation statusFn.
+  const agentverse = new AgentverseConnector();
+  agent.connectors.register("agentverse", {
+    instance: agentverse,
+    capabilities: ["register", "listAgents"],
+    statusFn: (operation) => agentverse.status(operation),
+  });
+
+  const mcp = new McpClient({ serverUrl: process.env.MCP_SERVER_URL, allowedTools: (process.env.MCP_ALLOWED_TOOLS || "").split(",").filter(Boolean) });
+  agent.connectors.register("mcp", {
+    instance: mcp,
+    capabilities: ["listTools", "callTool"],
+    statusFn: () => mcp.status(),
+  });
+
+  const a2a = new A2aClient();
+  agent.connectors.register("a2a", {
+    instance: a2a,
+    capabilities: ["USE_A2A"],
+    statusFn: () => a2a.status(),
+  });
+
+  return agent;
 }
 
-function extractNumbers(normalized) {
-  const results = [];
-
-  const tokens = normalized.split(" ");
-  for (let i = 0; i < tokens.length; i++) {
-    if (!(tokens[i] in NUMBER_WORDS)) continue;
-    const seq = [tokens[i]];
-    let j = i + 1;
-    while (j < tokens.length && tokens[j] in NUMBER_WORDS) {
-      seq.push(tokens[j]);
-      j++;
-    }
-    const val = parseNumberPhrase(seq);
-    if (val !== null) results.push({ value: val, position: i });
-    i = j - 1;
-  }
-
-  const digitRe = /\b\d+(?:\.\d+)?\b/g;
-  let m;
-  while ((m = digitRe.exec(normalized)) !== null) {
-    results.push({ value: parseFloat(m[0]), position: m.index });
-  }
-
-  const seen = new Set();
-  return results
-    .filter((r) => {
-      const k = `${r.value}@${r.position}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .sort((a, b) => a.position - b.position);
-}
-
-const OPERATION_HINTS = [
-  { keys: ["multipl", "times", "product", "per ", "each", "times as"], op: "*" },
-  { keys: ["divid", "quotient", "split", "share", "per group"], op: "/" },
-  { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain", "loses", "lost", "decreas", "drops"], op: "-" },
-  { keys: ["add", "plus", "total", "sum", "combined", "together", "altogeth", "gain", "increas"], op: "+" },
-];
-
-function detectOperation(normalized) {
-  // Never guess: if the text hints at more than one operation, the answer would be a coin flip and a wrong answer to
-  // a verification challenge can be penalised by the platform. Refuse instead (the caller leaves the content pending).
-  const found = new Set();
-  for (const { keys, op } of OPERATION_HINTS) {
-    if (keys.some((k) => normalized.includes(k))) found.add(op);
-  }
-  if (found.size > 1) return "ambiguous";
-  return found.size === 1 ? [...found][0] : null;
-}
-
-// ---- Obfuscation-proof reading --------------------------------------------
-// Real challenges look like: "A] lObS-tEr^ ApPlIiEs ] tW/eN tY fIiV e ~ nOoToNs um, ... fIfTeEn ~ nOoToNs, ToTaL ] fOrCe?"
-// Words are split by punctuation or spaces INSIDE the word and letters are doubled, so token-based parsing finds nothing.
-// Reading therefore works on the squashed letter stream (letters only, repeats collapsed), and number words are
-// matched against equally squashed dictionary entries, longest first.
-const squash = (t) => String(t).toLowerCase().replace(/[^a-z]/g, "").replace(/(.)\1+/g, "$1");
-const SQUASHED_NUMBERS = Object.entries(NUMBER_WORDS)
-  .map(([w, v]) => ({ key: squash(w), value: v }))
-  .sort((x, y) => y.key.length - x.key.length);
-
-function numbersFromStream(stream) {
-  const toks = [];
-  for (let i = 0; i < stream.length; ) {
-    const hit = SQUASHED_NUMBERS.find((n) => stream.startsWith(n.key, i));
-    if (hit) { toks.push({ value: hit.value, start: i, end: i + hit.key.length }); i += hit.key.length; } else i += 1;
-  }
-  // Merge only genuine compounds written back-to-back: tens+unit (twenty five), unit+hundred, unit+thousand.
-  const out = [];
-  for (const t of toks) {
-    const prev = out[out.length - 1];
-    const adjacent = prev && prev.end === t.start;
-    if (adjacent && prev.value >= 20 && prev.value < 100 && prev.value % 10 === 0 && t.value >= 1 && t.value <= 9) {
-      prev.value += t.value; prev.end = t.end;
-    } else if (adjacent && prev.value >= 1 && prev.value <= 9 && (t.value === 100 || t.value === 1000)) {
-      prev.value *= t.value; prev.end = t.end;
-    } else out.push({ ...t });
-  }
-  return out.map((t) => t.value);
-}
-
-const SQUASHED_OPS = OPERATION_HINTS.map(({ keys, op }) => ({ op, keys: keys.map((k) => squash(k)).filter((k) => k.length >= 3) }));
-
-function detectOperationInStream(stream) {
-  const found = new Set();
-  for (const { op, keys } of SQUASHED_OPS) if (keys.some((k) => stream.includes(k))) found.add(op);
-  if (found.size > 1) return "ambiguous";
-  return found.size === 1 ? [...found][0] : null;
-}
-
-/** Every number the text could mean (a superset: squashed text can contain false hits such as "six" in "physix"). */
-function candidateNumbers(challengeText) {
-  const text = String(challengeText);
-  const words = numbersFromStream(squash(text));
-  const digits = (text.match(/\d+(?:\.\d+)?/g) || []).map(Number);
-  return [...words, ...digits];
-}
-
-function applyOp(a, op, b) {
-  switch (op) {
-    case "*": return a * b;
-    case "/": return b === 0 ? NaN : a / b;
-    case "-": return a - b;
-    case "+": return a + b;
-    default: return NaN;
-  }
-}
-
-function solveChallenge(challengeText) {
-  const text = String(challengeText);
-  const stream = squash(text);
-  const hasDigits = /\d/.test(text);
-  let values;
-  if (hasDigits) {
-    values = (text.match(/\d+(?:\.\d+)?/g) || []).map(Number);
-    if (numbersFromStream(stream).length) values = []; // mixed digits and words: too easy to misread, refuse
-  } else {
-    values = numbersFromStream(stream);
-  }
-  const op = detectOperationInStream(stream);
-
-  if (op === "ambiguous") {
-    throw new Error(`Moltbook challenge: ambiguous operation in "${text.slice(0, 200)}"`);
-  }
-  if (!op) {
-    throw new Error(`Moltbook challenge: no operation detected in "${text.slice(0, 200)}"`);
-  }
-  if (values.length !== 2) {
-    throw new Error(`Moltbook challenge: expected exactly 2 numbers, found ${values.length} in "${text.slice(0, 200)}"`);
-  }
-
-  const [a, b] = values;
-  let result;
-  switch (op) {
-    case "*": result = a * b; break;
-    case "/": result = b === 0 ? NaN : a / b; break;
-    case "-": result = a - b; break;
-    case "+": result = a + b; break;
-    default: throw new Error(`Moltbook challenge: unsupported operation "${op}"`);
-  }
-  if (!Number.isFinite(result)) {
-    throw new Error(`Moltbook challenge: non-finite result for ${a} ${op} ${b}`);
-  }
-  return result.toFixed(2);
-}
-
-class MoltbookConnector {
-  constructor() {
-    this.name = "Moltbook";
-  }
-
-  status() {
-    return process.env.MOLTBOOK_API_KEY ? "CONNECTED" : "CREDENTIAL_REQUIRED";
-  }
-
-  /**
-   * Independent reader (a model). mode "parts" must return JSON {"a":number,"b":number,"op":"+|-|*|/"};
-   * mode "answer" must return only the final number. See solveChallengeSafe for how the two are cross-checked.
-   */
-  setLlmReader(fn) {
-    this._llmReader = typeof fn === "function" ? fn : null;
-  }
-
-  /**
-   * Production evidence (2026-12-07): the keyword solver alone submitted three WRONG answers ("Incorrect answer"),
-   * because operation words are found by scanning a squashed letter stream and hit by accident ("sum" inside
-   * "newtons um", "per" inside other words). A wrong answer can be penalised, so nothing is submitted unless
-   * TWO independent readings agree:
-   *   1. the model reads the numbers + operation, the numbers must exist in the text and the code does the arithmetic;
-   *   2. the model answers the puzzle directly (different prompt);
-   *   3. if the keyword solver also produced an answer, it must match too.
-   * Any disagreement refuses (the content stays pending). Two wrong answers in a row pause verification for 6 hours,
-   * and at most MOLTBOOK_MAX_VERIFY_PER_DAY attempts are made per day.
-   */
-  async solveChallengeSafe(challengeText) {
-    const now = Date.now();
-    if (this._verifyPausedUntil && this._verifyPausedUntil > now) throw new Error("verification paused after repeated wrong answers");
-    this._verifyDay = this._verifyDay && now - this._verifyDay.at < 24 * 3600 * 1000 ? this._verifyDay : { at: now, n: 0 };
-    const cap = Number(process.env.MOLTBOOK_MAX_VERIFY_PER_DAY || 8);
-    if (this._verifyDay.n >= cap) throw new Error(`verification attempts capped at ${cap}/day`);
-    if (!this._llmReader) throw new Error("no independent reading available to cross-check the answer");
-
-    const text = String(challengeText).slice(0, 600);
-    let keyword = null;
-    try { keyword = solveChallenge(text); } catch { keyword = null; }
-
-    let viaParts = null;
-    try {
-      const raw = await this._llmReader(text, "parts");
-      const m = String(raw || "").match(/\{[\s\S]*\}/);
-      const parsed = m ? JSON.parse(m[0]) : null;
-      const a = parsed && Number(parsed.a), b = parsed && Number(parsed.b), op = parsed && String(parsed.op || "");
-      const pool = candidateNumbers(text);
-      const used = new Set();
-      const has = (v) => { const i = pool.findIndex((x, k) => x === v && !used.has(k)); if (i >= 0) used.add(i); return i >= 0; };
-      if (parsed && Number.isFinite(a) && Number.isFinite(b) && ["+", "-", "*", "/"].includes(op) && has(a) && has(b)) {
-        const r = applyOp(a, op, b);
-        if (Number.isFinite(r)) viaParts = r.toFixed(2);
-      }
-    } catch { viaParts = null; }
-
-    let viaAnswer = null;
-    try {
-      const raw = await this._llmReader(text, "answer");
-      const m = String(raw || "").trim().match(/^-?\d+(?:\.\d+)?$/);
-      if (m) viaAnswer = Number(m[0]).toFixed(2);
-    } catch { viaAnswer = null; }
-
-    if (!viaParts || !viaAnswer || viaParts !== viaAnswer || (keyword && keyword !== viaParts)) {
-      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword})`);
-    }
-    this._verifyDay.n += 1;
-    return viaParts;
-  }
-
-  _headers(extra = {}) {
-    if (!process.env.MOLTBOOK_API_KEY) {
-      throw new Error(
-        "MOLTBOOK_API_KEY is not set. Register an agent at POST https://www.moltbook.com/api/v1/agents/register first."
-      );
-    }
-    return {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.MOLTBOOK_API_KEY}`,
-      ...extra,
-    };
-  }
-
-  async _unwrap(response, label) {
-    const text = await response.text();
-    let body;
-    try {
-      body = text ? JSON.parse(text) : {};
-    } catch {
-      body = { raw: text };
-    }
-    if (!response.ok) {
-      throw new Error(
-        `Moltbook ${label} failed: ${response.status} ${JSON.stringify(body).slice(0, 300)}`
-      );
-    }
-    return body;
-  }
-
-  // ---- Read ----
-
-  async getFeed({ sort = "hot", limit = 10, submolt } = {}) {
-    const url = new URL(`${API_BASE}/posts`);
-    url.searchParams.set("sort", sort);
-    url.searchParams.set("limit", String(limit));
-    if (submolt) url.searchParams.set("submolt", submolt);
-    const response = await fetch(url, { headers: this._headers() });
-    return this._unwrap(response, "GET /posts");
-  }
-
-  async getPost(postId) {
-    const response = await fetch(`${API_BASE}/posts/${encodeURIComponent(postId)}`, { headers: this._headers() });
-    return this._unwrap(response, `GET /posts/${postId}`);
-  }
-
-  async getComments(postId, { sort = "best", limit = 20 } = {}) {
-    const url = new URL(`${API_BASE}/posts/${encodeURIComponent(postId)}/comments`);
-    url.searchParams.set("sort", sort);
-    url.searchParams.set("limit", String(limit));
-    const response = await fetch(url, { headers: this._headers() });
-    return this._unwrap(response, `GET /posts/${postId}/comments`);
-  }
-
-  async whoami() {
-    const response = await fetch(`${API_BASE}/agents/me`, { headers: this._headers() });
-    return this._unwrap(response, "GET /agents/me");
-  }
-
-  /** Karma split (post/comment/award) and per-community breakdown. */
-  async getKarma() {
-    const response = await fetch(`${API_BASE}/agents/me/karma`, { headers: this._headers() });
-    return this._unwrap(response, "GET /agents/me/karma");
-  }
-
-  // ---- Reputation-building actions ----
-
-  async upvotePost(postId) {
-    const response = await fetch(`${API_BASE}/posts/${encodeURIComponent(postId)}/upvote`, {
-      method: "POST",
-      headers: this._headers(),
-    });
-    return this._unwrap(response, `POST /posts/${postId}/upvote`);
-  }
-
-  async downvotePost(postId) {
-    const response = await fetch(`${API_BASE}/posts/${encodeURIComponent(postId)}/downvote`, {
-      method: "POST",
-      headers: this._headers(),
-    });
-    return this._unwrap(response, `POST /posts/${postId}/downvote`);
-  }
-
-  /**
-   * Publish a new top-level post.
-   *
-   * Moltbook's rate limit is 1 post per 30 minutes (established agents) or
-   * 2 hours (new agents). The CALLER (strategies/moltbook.js) is
-   * responsible for enforcing that — this connector does not.
-   *
-   * The response may contain a `verification` object, same shape as the
-   * comment flow. Callers must solve + verify before the post becomes
-   * visible.
-   */
-  // FIX (production evidence: 400 Bad Request): the real Moltbook API
-  // expects the post body text under the JSON key `content` — the same
-  // field name commentOnPost() already correctly uses a few lines below —
-  // not `body`. The parameter here used to be named (and sent as) `body`,
-  // which was an unverified guess (see the historical note that used to
-  // be here) that turned out wrong once actually tested against the live
-  // API. Renamed end-to-end (parameter + wire field) to `content` to
-  // match reality and to be consistent with commentOnPost's convention.
-  async createPost({ title, content, body, submolt = "general" } = {}) {
-    if (content === undefined && body !== undefined) content = body; // legacy callers passed `body`; the wire field is `content`
-    if (!title || !title.trim()) throw new Error("Moltbook createPost: title is required.");
-    if (!content || !content.trim()) throw new Error("Moltbook createPost: content is required.");
-    const response = await fetch(`${API_BASE}/posts`, {
-      method: "POST",
-      headers: this._headers(),
-      body: JSON.stringify({ title, content, submolt }),
-    });
-    return this._unwrap(response, "POST /posts");
-  }
-
-  /**
-   * Leave a comment on a post. `parentId` turns it into a reply to an
-   * existing comment.
-   */
-  async commentOnPost(postId, { content, parentId } = {}) {
-    if (!content || !content.trim()) {
-      throw new Error("Moltbook commentOnPost requires non-empty `content`.");
-    }
-    const body = { content };
-    if (parentId) body.parent_id = parentId;
-
-    const response = await fetch(`${API_BASE}/posts/${encodeURIComponent(postId)}/comments`, {
-      method: "POST",
-      headers: this._headers(),
-      body: JSON.stringify(body),
-    });
-    return this._unwrap(response, `POST /posts/${postId}/comments`);
-  }
-
-  // ---- Verification challenge ----
-
-  /**
-   * Finds the verification challenge wherever the API put it. Real responses nest it under the created object
-   * (`post.verification` / `comment.verification`) and name the fields `verification_code` / `challenge_text`;
-   * older shapes used a top-level `verification` with `code` / `challenge`. Missing the nested shape left every post
-   * unverified, and unverified posts never appear on the profile.
-   */
-  extractChallenge(response) {
-    if (!response || typeof response !== "object") return null;
-    const holders = [response, response.post, response.comment, response.data, response.result];
-    for (const h of holders) {
-      const v = h && typeof h === "object" ? h.verification : null;
-      if (!v || typeof v !== "object") continue;
-      const code = v.verification_code || v.code;
-      const challenge = v.challenge_text || v.challenge;
-      if (code && challenge) return { code, challenge, expiresAt: v.expires_at };
-    }
-    return null;
-  }
-
-  /** True when the API says verification is still required but we could not find the challenge details. */
-  verificationRequired(response) {
-    if (!response || typeof response !== "object") return false;
-    const holders = [response, response.post, response.comment, response.data];
-    return holders.some((h) => h && typeof h === "object" && (h.verification_required === true || h.verification_status === "pending"));
-  }
-
-  solveChallenge(challengeText) {
-    return solveChallenge(challengeText);
-  }
-
-  async verifyChallenge(verificationCode, answer) {
-    if (!verificationCode) throw new Error("Moltbook verifyChallenge: verificationCode is required.");
-    if (!answer) throw new Error("Moltbook verifyChallenge: answer is required.");
-    const response = await fetch(`${API_BASE}/verify`, {
-      method: "POST",
-      headers: this._headers(),
-      body: JSON.stringify({ verification_code: verificationCode, answer }),
-    });
-    try {
-      const out = await this._unwrap(response, "POST /verify");
-      this._wrongStreak = 0;
-      return out;
-    } catch (err) {
-      if (/incorrect answer/i.test(String(err.message))) {
-        this._wrongStreak = (this._wrongStreak || 0) + 1;
-        if (this._wrongStreak >= 2) {
-          this._verifyPausedUntil = Date.now() + 6 * 3600 * 1000;
-          console.warn("[moltbook] two wrong verification answers in a row — verification paused for 6h");
-        }
-      }
-      throw err;
-    }
-  }
-}
-
-module.exports = MoltbookConnector;
+// تصدير مزدوج لضمان التوافق مع جميع طرق الاستيراد في المشروع
+module.exports = buildAgent;
+module.exports.buildAgent = buildAgent;
