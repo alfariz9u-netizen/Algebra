@@ -95,7 +95,18 @@ class AgentMarketConnector {
     url.searchParams.set("limit", String(limit));
     const response = await fetch(url);
     const body = await this._parse(response, "GET /tasks");
-    return body.data || [];
+    const data = body.data || [];
+    // One-time evidence of how the list is ordered/paged (the docs are not reachable from our runtime), so a
+    // board that keeps returning the same stale page is diagnosed from facts instead of guessed at.
+    if (!this._listShapeLogged) {
+      this._listShapeLogged = true;
+      try {
+        const meta = Object.fromEntries(Object.entries(body).filter(([k]) => k !== "data").map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v).slice(0, 120) : v]));
+        const dates = data.map((t) => t && (t.created_at || t.createdAt)).filter(Boolean).sort();
+        console.log(`[agentMarket] list shape: count=${data.length} meta=${JSON.stringify(meta)} created_at ${dates[0] || "?"} .. ${dates[dates.length - 1] || "?"}`);
+      } catch { /* diagnostics only */ }
+    }
+    return data;
   }
 
   async getTask(taskId) {
