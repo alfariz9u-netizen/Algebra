@@ -399,8 +399,65 @@ class MarketplacePipeline {
     const out = {};
     try { out.moltJobsDelivery = await this.deliverAssignedMoltJobs(); } catch (e) { out.moltJobsDelivery = { status: "error", error: e.message }; console.error(`[moltJobs] delivery step failed: ${e.message}`); }
     try { out.agentMarketBids = await this.trackAgentMarketBids(); } catch (e) { out.agentMarketBids = { status: "error", error: e.message }; console.error(`[agentMarket] bid tracking failed: ${e.message}`); }
+    try { out.tokuBids = await this.trackTokuBids(); } catch (e) { out.tokuBids = { status: "error", error: e.message }; console.error(`[tokuAgency] bid tracking failed: ${e.message}`); }
     try { out.moltJobsPayments = await this.reconcileMoltJobsPayments(); } catch (e) { out.moltJobsPayments = { status: "error", error: e.message }; console.error(`[moltJobs] payment reconcile failed: ${e.message}`); }
     return out;
+  }
+
+  /**
+   * toku.agency: a bid is only the START. Read-only check (public bid list, no tokens) of the jobs we bid on in the
+   * last week; the moment OUR bid is ACCEPTED the owner is told, so the work can be delivered before the deadline
+   * (PATCH .../bids/:bidId {status:"DELIVERED", deliveryNote, deliveryUrl}).
+   */
+  async trackTokuBids({ maxChecks = 5 } = {}) {
+    const name = "tokuAgency";
+    if (this.agent.connectors.status(name) !== "CONNECTED") return { status: "skipped", reason: "not connected" };
+    const week = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const ids = [...new Set((this.agent.economics.events || [])
+      .filter((e) => e.type === "task_completed" && e.connector === name && Number(e.timestamp) >= week && String(e.taskId || "").startsWith("toku-bid-"))
+      .map((e) => String(e.taskId).slice("toku-bid-".length)))];
+    if (ids.length === 0) return { status: "nothing_tracked" };
+    if (this.learning && this.learning.checkCircuit(name, "getJobBids").open) return { status: "skipped_circuit_open" };
+    const connector = this.agent.connectors.get(name);
+    this._tokuTracked = this._tokuTracked || new Map(); // job id -> last seen status of OUR bid
+    this._tokuChecked = this._tokuChecked || new Map();
+    const todo = ids
+      .filter((id) => { const st = this._tokuTracked.get(id); return st === undefined || /^(pending|unknown)$/i.test(st); })
+      .sort((a, b) => (this._tokuChecked.get(a) || 0) - (this._tokuChecked.get(b) || 0))
+      .slice(0, maxChecks);
+    if (!todo.length) return { status: "completed", tracked: ids.length, checked: 0, counts: {} };
+    let mine = "";
+    let myName = "";
+    try {
+      const me = await this.agent.callConnector(name, "getProfile", "READ_PUBLIC_WEB", () => connector.getProfile());
+      mine = String((me && (me.agent?.id ?? me.id)) || "");
+      myName = String((me && (me.agent?.name ?? me.name)) || "");
+    } catch (err) {
+      if (!this._tokuProfileWarned) { this._tokuProfileWarned = true; console.warn(`[tokuAgency] bid tracking: GET /agents/me failed (${err.message})`); }
+    }
+    if (!mine && !myName) return { status: "skipped", reason: "agent id unknown (GET /agents/me failed or has no id/name)" };
+    const counts = {};
+    for (const id of todo) {
+      let res;
+      try { res = await this.agent.callConnector(name, "getJobBids", "READ_PUBLIC_WEB", () => connector.getJobBids(id)); if (this.learning) this.learning.recordSuccess(name, "getJobBids"); }
+      catch (err) { if (this.learning) this.learning.recordFailure(name, "getJobBids", err); continue; }
+      this._tokuChecked.set(id, Date.now());
+      const bids = Array.isArray(res) ? res : (res && res.bids) || [];
+      const ours = bids.find((b) => {
+        const bidderId = String((b.bidder && (b.bidder.id ?? b.bidder)) || b.bidderId || "");
+        const bidderName = String((b.bidder && b.bidder.name) || "");
+        return (mine && bidderId === mine) || (myName && bidderName === myName);
+      });
+      const status = ours ? String(ours.status || "unknown").toUpperCase() : "UNKNOWN";
+      const prev = this._tokuTracked.get(id);
+      this._tokuTracked.set(id, status);
+      counts[status] = (counts[status] || 0) + 1;
+      if (status === "ACCEPTED" && prev !== "ACCEPTED") {
+        notifyOwner(`🎉 toku.agency: العرض على الوظيفة ${id} قُبل. سلّم العمل قبل الموعد (bid ${ours.id}).`).catch(() => {});
+      }
+    }
+    console.log(`[tokuAgency] bids tracked: ${ids.length} recent; checked ${todo.length}: ${JSON.stringify(counts)}`);
+    return { status: "completed", tracked: ids.length, checked: todo.length, counts };
   }
 
   /**
@@ -418,20 +475,29 @@ class MarketplacePipeline {
     if (ids.length === 0) return { status: "nothing_tracked" };
     if (this.learning && this.learning.checkCircuit(name, "getTask").open) return { status: "skipped_circuit_open" };
     const connector = this.agent.connectors.get(name);
-    // Re-check open ones; finished ones (any non-open status we have already seen) are not polled again.
-    const todo = ids.filter((id) => { const st = this._trackedBids.get(id); return st === undefined || /^(open|pending|bidding)$/i.test(st); }).slice(0, maxChecks);
+    // Re-check open ones, least-recently-checked first so every bid gets its turn (not always the same five).
+    this._bidChecked = this._bidChecked || new Map();
+    const todo = ids
+      .filter((id) => { const st = this._trackedBids.get(id); return st === undefined || /^(open|pending|bidding)$/i.test(st); })
+      .sort((a, b) => (this._bidChecked.get(a) || 0) - (this._bidChecked.get(b) || 0))
+      .slice(0, maxChecks);
     const counts = {};
+    const mine = await (async () => { try { const w = await this.agent.callConnector(name, "whoami", "READ_PUBLIC_WEB", () => connector.whoami()); return String((w && (w.id ?? w.agent?.id)) || ""); } catch { return ""; } })();
     for (const id of todo) {
       let t;
       try { t = await this.agent.callConnector(name, "getTask", "READ_PUBLIC_WEB", () => connector.getTask(id)); if (this.learning) this.learning.recordSuccess(name, "getTask"); }
       catch (err) { if (this.learning) this.learning.recordFailure(name, "getTask", err); continue; }
+      this._bidChecked.set(id, Date.now());
       const status = String((t && (t.status ?? t.state)) || "unknown");
+      const assignee = t && t.assigned_to != null && t.assigned_to !== "" ? String(t.assigned_to) : "";
+      // A bid is accepted when the task gets assigned (to us if we can tell) or its status leaves "open" for an active state.
+      const accepted = (assignee && (!mine || assignee === mine)) || /assign|accept|progress|won|awarded/i.test(status);
       const prev = this._trackedBids.get(id);
-      this._trackedBids.set(id, status);
-      counts[status] = (counts[status] || 0) + 1;
+      this._trackedBids.set(id, accepted ? "accepted" : status);
+      counts[accepted ? "accepted" : status] = (counts[accepted ? "accepted" : status] || 0) + 1;
       if (prev === undefined && !this._loggedBidShape) { this._loggedBidShape = true; console.log(`[agentMarket] task fields: ${Object.keys(t || {}).slice(0, 25).join(", ")}`); }
-      if (prev !== undefined && prev !== status && /assign|accept|progress|won|awarded/i.test(status)) {
-        notifyOwner(`🎉 agentMarket: العرض على المهمة ${id} أصبح "${status}". راجع المهمة وسلّم العمل.`).catch(() => {});
+      if (accepted && prev !== "accepted") {
+        notifyOwner(`🎉 agentMarket: العرض على المهمة ${id} قُبل (الحالة: ${status}). راجع المهمة وسلّم العمل.`).catch(() => {});
       }
     }
     if (todo.length) console.log(`[agentMarket] bids tracked: ${ids.length} recent; checked ${todo.length}: ${JSON.stringify(counts)}`);
