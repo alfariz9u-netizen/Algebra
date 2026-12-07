@@ -115,8 +115,8 @@ function extractNumbers(normalized) {
 const OPERATION_HINTS = [
   { keys: ["multipl", "times", "product", "per ", "each", "times as"], op: "*" },
   { keys: ["divid", "quotient", "split", "share", "per group"], op: "/" },
-  { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain"], op: "-" },
-  { keys: ["add", "plus", "total", "sum", "combined", "together", "altogeth"], op: "+" },
+  { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain", "loses", "lost", "decreas", "drops"], op: "-" },
+  { keys: ["add", "plus", "total", "sum", "combined", "together", "altogeth", "gain", "increas"], op: "+" },
 ];
 
 function detectOperation(normalized) {
@@ -169,6 +169,24 @@ function detectOperationInStream(stream) {
   return found.size === 1 ? [...found][0] : null;
 }
 
+/** Every number the text could mean (a superset: squashed text can contain false hits such as "six" in "physix"). */
+function candidateNumbers(challengeText) {
+  const text = String(challengeText);
+  const words = numbersFromStream(squash(text));
+  const digits = (text.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+  return [...words, ...digits];
+}
+
+function applyOp(a, op, b) {
+  switch (op) {
+    case "*": return a * b;
+    case "/": return b === 0 ? NaN : a / b;
+    case "-": return a - b;
+    case "+": return a + b;
+    default: return NaN;
+  }
+}
+
 function solveChallenge(challengeText) {
   const text = String(challengeText);
   const stream = squash(text);
@@ -214,6 +232,66 @@ class MoltbookConnector {
 
   status() {
     return process.env.MOLTBOOK_API_KEY ? "CONNECTED" : "CREDENTIAL_REQUIRED";
+  }
+
+  /**
+   * Independent reader (a model). mode "parts" must return JSON {"a":number,"b":number,"op":"+|-|*|/"};
+   * mode "answer" must return only the final number. See solveChallengeSafe for how the two are cross-checked.
+   */
+  setLlmReader(fn) {
+    this._llmReader = typeof fn === "function" ? fn : null;
+  }
+
+  /**
+   * Production evidence (2026-12-07): the keyword solver alone submitted three WRONG answers ("Incorrect answer"),
+   * because operation words are found by scanning a squashed letter stream and hit by accident ("sum" inside
+   * "newtons um", "per" inside other words). A wrong answer can be penalised, so nothing is submitted unless
+   * TWO independent readings agree:
+   *   1. the model reads the numbers + operation, the numbers must exist in the text and the code does the arithmetic;
+   *   2. the model answers the puzzle directly (different prompt);
+   *   3. if the keyword solver also produced an answer, it must match too.
+   * Any disagreement refuses (the content stays pending). Two wrong answers in a row pause verification for 6 hours,
+   * and at most MOLTBOOK_MAX_VERIFY_PER_DAY attempts are made per day.
+   */
+  async solveChallengeSafe(challengeText) {
+    const now = Date.now();
+    if (this._verifyPausedUntil && this._verifyPausedUntil > now) throw new Error("verification paused after repeated wrong answers");
+    this._verifyDay = this._verifyDay && now - this._verifyDay.at < 24 * 3600 * 1000 ? this._verifyDay : { at: now, n: 0 };
+    const cap = Number(process.env.MOLTBOOK_MAX_VERIFY_PER_DAY || 8);
+    if (this._verifyDay.n >= cap) throw new Error(`verification attempts capped at ${cap}/day`);
+    if (!this._llmReader) throw new Error("no independent reading available to cross-check the answer");
+
+    const text = String(challengeText).slice(0, 600);
+    let keyword = null;
+    try { keyword = solveChallenge(text); } catch { keyword = null; }
+
+    let viaParts = null;
+    try {
+      const raw = await this._llmReader(text, "parts");
+      const m = String(raw || "").match(/\{[\s\S]*\}/);
+      const parsed = m ? JSON.parse(m[0]) : null;
+      const a = parsed && Number(parsed.a), b = parsed && Number(parsed.b), op = parsed && String(parsed.op || "");
+      const pool = candidateNumbers(text);
+      const used = new Set();
+      const has = (v) => { const i = pool.findIndex((x, k) => x === v && !used.has(k)); if (i >= 0) used.add(i); return i >= 0; };
+      if (parsed && Number.isFinite(a) && Number.isFinite(b) && ["+", "-", "*", "/"].includes(op) && has(a) && has(b)) {
+        const r = applyOp(a, op, b);
+        if (Number.isFinite(r)) viaParts = r.toFixed(2);
+      }
+    } catch { viaParts = null; }
+
+    let viaAnswer = null;
+    try {
+      const raw = await this._llmReader(text, "answer");
+      const m = String(raw || "").trim().match(/^-?\d+(?:\.\d+)?$/);
+      if (m) viaAnswer = Number(m[0]).toFixed(2);
+    } catch { viaAnswer = null; }
+
+    if (!viaParts || !viaAnswer || viaParts !== viaAnswer || (keyword && keyword !== viaParts)) {
+      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword})`);
+    }
+    this._verifyDay.n += 1;
+    return viaParts;
   }
 
   _headers(extra = {}) {
@@ -388,7 +466,20 @@ class MoltbookConnector {
       headers: this._headers(),
       body: JSON.stringify({ verification_code: verificationCode, answer }),
     });
-    return this._unwrap(response, "POST /verify");
+    try {
+      const out = await this._unwrap(response, "POST /verify");
+      this._wrongStreak = 0;
+      return out;
+    } catch (err) {
+      if (/incorrect answer/i.test(String(err.message))) {
+        this._wrongStreak = (this._wrongStreak || 0) + 1;
+        if (this._wrongStreak >= 2) {
+          this._verifyPausedUntil = Date.now() + 6 * 3600 * 1000;
+          console.warn("[moltbook] two wrong verification answers in a row — verification paused for 6h");
+        }
+      }
+      throw err;
+    }
   }
 }
 
