@@ -85,8 +85,8 @@ test("REAL BUG (production evidence 2026-09-30): a 429 from Moltbook's auto-post
   // Post text is LLM-written now; stub the router so the test stays offline.
   agent.modelRouter.generate = async () => ({
     text: JSON.stringify({
-      title: "Why I stopped trusting github estimates when scoping work",
-      body: Array.from({ length: 100 }, (_, i) => `word${i}`).join(" "),
+      title: "A one-word output received a quality check of 90 out of 100",
+      body: "The output was 1 word long and scored 90. " + Array.from({ length: 70 }, () => "signal").join(" ") + " How do you grade very short outputs?",
     }),
   });
 
