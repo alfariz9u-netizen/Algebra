@@ -120,12 +120,14 @@ const OPERATION_HINTS = [
 ];
 
 function detectOperation(normalized) {
+  // Never guess: if the text hints at more than one operation, the answer would be a coin flip and a wrong answer to
+  // a verification challenge can be penalised by the platform. Refuse instead (the caller leaves the content pending).
+  const found = new Set();
   for (const { keys, op } of OPERATION_HINTS) {
-    for (const k of keys) {
-      if (normalized.includes(k)) return op;
-    }
+    if (keys.some((k) => normalized.includes(k))) found.add(op);
   }
-  return null;
+  if (found.size > 1) return "ambiguous";
+  return found.size === 1 ? [...found][0] : null;
 }
 
 function solveChallenge(challengeText) {
@@ -133,11 +135,14 @@ function solveChallenge(challengeText) {
   const numbers = extractNumbers(normalized);
   const op = detectOperation(normalized);
 
+  if (op === "ambiguous") {
+    throw new Error(`Moltbook challenge: ambiguous operation in "${challengeText.slice(0, 200)}"`);
+  }
   if (!op) {
     throw new Error(`Moltbook challenge: no operation detected in "${challengeText.slice(0, 200)}"`);
   }
-  if (numbers.length < 2) {
-    throw new Error(`Moltbook challenge: expected 2 numbers, found ${numbers.length} in "${challengeText.slice(0, 200)}"`);
+  if (numbers.length !== 2) {
+    throw new Error(`Moltbook challenge: expected exactly 2 numbers, found ${numbers.length} in "${challengeText.slice(0, 200)}"`);
   }
 
   const a = numbers[0].value;
@@ -301,12 +306,30 @@ class MoltbookConnector {
 
   // ---- Verification challenge ----
 
+  /**
+   * Finds the verification challenge wherever the API put it. Real responses nest it under the created object
+   * (`post.verification` / `comment.verification`) and name the fields `verification_code` / `challenge_text`;
+   * older shapes used a top-level `verification` with `code` / `challenge`. Missing the nested shape left every post
+   * unverified, and unverified posts never appear on the profile.
+   */
   extractChallenge(response) {
     if (!response || typeof response !== "object") return null;
-    const v = response.verification;
-    if (!v) return null;
-    if (!v.code || !v.challenge) return null;
-    return { code: v.code, challenge: v.challenge, expiresAt: v.expires_at };
+    const holders = [response, response.post, response.comment, response.data, response.result];
+    for (const h of holders) {
+      const v = h && typeof h === "object" ? h.verification : null;
+      if (!v || typeof v !== "object") continue;
+      const code = v.verification_code || v.code;
+      const challenge = v.challenge_text || v.challenge;
+      if (code && challenge) return { code, challenge, expiresAt: v.expires_at };
+    }
+    return null;
+  }
+
+  /** True when the API says verification is still required but we could not find the challenge details. */
+  verificationRequired(response) {
+    if (!response || typeof response !== "object") return false;
+    const holders = [response, response.post, response.comment, response.data];
+    return holders.some((h) => h && typeof h === "object" && (h.verification_required === true || h.verification_status === "pending"));
   }
 
   solveChallenge(challengeText) {
