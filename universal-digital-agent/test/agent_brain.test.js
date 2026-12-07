@@ -438,10 +438,12 @@ test("universalAgent post hook: records the post id, uses the chosen community, 
   learning.noteSubmolts(["agents"]);
   for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `a${i}`, commentId: `ac${i}`, submolt: "agents", text: `agent comment ${i} unique words ${i}${i}` }); learning.updateCommentScore(`ac${i}`, 3); }
   const created = [];
-  const text = JSON.stringify({ title: "Retry backoff cut duplicate bids on agentMarket by 40%", body: Array.from({ length: 110 }, (_, i) => `w${i}`).join(" ") + " Has anyone else measured this?" });
+  const text = JSON.stringify({ title: "After 7 tasks the model cost is $0.5000 and confirmed payments are $0.00", body: "Measured so far: 7 tasks, $0.5000 of model cost and $0.00 confirmed. " + Array.from({ length: 70 }, () => "signal").join(" ") + " Which cost metric do you track per task?" });
   const fake = Object.create(UniversalAgent.prototype);
   Object.assign(fake, {
-    learning, agentId: "a", audit: { record() {} }, _moltbookPostState: { lastPostAt: 0, titleHashes: new Set() }, _saveMoltbookState() {},
+    learning, agentId: "a", audit: { record() {} },
+    economics: { summary: () => ({ countsByType: { t: 7 }, totalCostUsd: 0.5, totalConfirmedPaymentsUsd: 0, pendingPaymentsUsd: 0 }) },
+    _moltbookPostState: { lastPostAt: 0, titleHashes: new Set() }, _saveMoltbookState() {},
     connectors: { getOptional: () => ({ status: () => "CONNECTED", createPost: async (x) => { created.push(x); return { post: { id: "NP1" } }; }, extractChallenge: () => null }) },
     modelRouter: { generate: async () => ({ text }) },
     callConnector: async (n, o, p, fn) => fn(),
@@ -572,18 +574,23 @@ test("agentMarket strategy: undeliverable tasks dropped, best odds first, bid a 
   assert.ok(strategy.maxPerDay > 0);
 });
 
-test("agentMarket bid tracking: status mix is read, owner is told only on a transition to accepted", async () => {
-  const statuses = { a1: "open" };
-  const h = stubAgent({ listings: [], events: [{ type: "task_completed", taskId: "agentmarket-bid-a1", connector: "agentMarket", timestamp: Date.now() }] });
-  h.agent.connectors = { status: () => "CONNECTED", get: () => ({ getTask: async (id) => ({ id, status: statuses[id] }) }) };
+test("agentMarket bid tracking: rotates through all bids, tells the owner exactly once when a task is assigned", async () => {
+  const state = {};
+  const ids = ["a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+  for (const id of ids) state[id] = { status: "open", assigned_to: null };
+  const h = stubAgent({ listings: [], events: ids.map((id) => ({ type: "task_completed", taskId: `agentmarket-bid-${id}`, connector: "agentMarket", timestamp: Date.now() })) });
+  const asked = [];
+  h.agent.connectors = { status: () => "CONNECTED", get: () => ({ whoami: async () => ({ id: "me" }), getTask: async (id) => { asked.push(id); return { id, ...state[id] }; } }) };
   const pipeline = new MarketplacePipeline(h.agent);
-  const r1 = await pipeline.trackAgentMarketBids();
-  assert.deepStrictEqual(r1.counts, { open: 1 });
-  statuses.a1 = "assigned";
-  const r2 = await pipeline.trackAgentMarketBids();
-  assert.deepStrictEqual(r2.counts, { assigned: 1 });
-  const r3 = await pipeline.trackAgentMarketBids(); // assigned is not polled again
-  assert.strictEqual(r3.checked, 0);
+  await pipeline.trackAgentMarketBids({ maxChecks: 5 });
+  await pipeline.trackAgentMarketBids({ maxChecks: 5 });
+  assert.strictEqual(new Set(asked).size, 7, "every bid must be checked, not always the same five");
+  state.a3 = { status: "open", assigned_to: "someone-else" };
+  state.a4 = { status: "in_progress", assigned_to: "me" };
+  const r = await pipeline.trackAgentMarketBids({ maxChecks: 7 });
+  assert.strictEqual(r.counts.accepted >= 1, true);
+  const again = await pipeline.trackAgentMarketBids({ maxChecks: 7 });
+  assert.strictEqual(again.counts.accepted || 0, 0, "an accepted bid is not polled or announced again");
 });
 
 // ---- x402 seller (Arabic summary) ----
@@ -615,8 +622,10 @@ test("x402 summary: validates input, caps daily spend, never records income, fai
 test("x402 seller: disabled safely without address/keys/packages; only /x402/* is routed to it", async () => {
   const { createX402Handler, attachX402 } = require("../src/x402Seller");
   const addr = "0x" + "a".repeat(40);
-  assert.match((await createX402Handler({}, { env: {} })).reason, /X402_PAY_TO not set/);
+  assert.match((await createX402Handler({}, { env: {} })).reason, /not set/);
   assert.match((await createX402Handler({}, { env: { X402_PAY_TO: "nope" } })).reason, /valid/);
+  // PAYMENT_WALLET_BASE alone is enough (single wallet, same one the watcher monitors)
+  assert.match((await createX402Handler({}, { env: { PAYMENT_WALLET_BASE: "0x" + "b".repeat(40) } })).reason, /CDP_API_KEY/);
   assert.match((await createX402Handler({}, { env: { X402_PAY_TO: addr } })).reason, /CDP_API_KEY/);
   const env = { X402_PAY_TO: addr, CDP_API_KEY_ID: "i", CDP_API_KEY_SECRET: "s" };
   const none = await createX402Handler({}, { env, deps: { express: null, cdp: null, x402Express: null } });
@@ -631,4 +640,10 @@ test("x402 seller: disabled safely without address/keys/packages; only /x402/* i
   assert.strictEqual(await get("/x402/info"), "x402");
   assert.strictEqual(await get("/healthz"), "original");
   srv.close();
+});
+
+test("every operation the pipeline calls on agentMarket is registered in index.js (the real supports() gate)", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/index.js"), "utf8");
+  const block = src.slice(src.indexOf('agent.connectors.register("agentMarket"'), src.indexOf('const tokuAgency'));
+  for (const op of ["discoverTasks", "getTask", "bidOnTask"]) assert.ok(block.includes(`"${op}"`), `${op} must be in the agentMarket capabilities list`);
 });
