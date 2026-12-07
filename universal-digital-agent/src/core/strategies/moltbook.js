@@ -421,7 +421,7 @@ const moltbookStrategy = {
       // Handle verification challenge if returned (see Moltbook docs).
       const challenge = connector.extractChallenge(response);
       if (challenge) {
-        const answer = connector.solveChallenge(challenge.challenge);
+        const answer = await (connector.solveChallengeSafe ? connector.solveChallengeSafe(challenge.challenge) : connector.solveChallenge(challenge.challenge));
         await connector.verifyChallenge(challenge.code, answer);
       }
       return response;
@@ -472,7 +472,7 @@ const moltbookStrategy = {
     const challenge = connector.extractChallenge(commentResponse);
     if (challenge) {
       try {
-        const answer = connector.solveChallenge(challenge.challenge);
+        const answer = await (connector.solveChallengeSafe ? connector.solveChallengeSafe(challenge.challenge) : connector.solveChallenge(challenge.challenge));
         await connector.verifyChallenge(challenge.code, answer);
       } catch (err) {
         // Refusing to guess is deliberate (see solveChallenge); the comment stays pending rather than risk a wrong answer.
