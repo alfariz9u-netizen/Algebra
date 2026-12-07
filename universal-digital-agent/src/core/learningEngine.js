@@ -470,6 +470,19 @@ class LearningEngine {
     return this._rep().texts.some((t) => jaccard(t, text) >= threshold);
   }
 
+  /** Posts we published in the last `ms` (daily cap input). */
+  postsInLast(ms = 24 * 3600 * 1000) {
+    this._sync();
+    const cutoff = this._now() - ms;
+    return this._rep().posts.filter((p) => p.at >= cutoff).length;
+  }
+
+  /** Near-duplicate of one of our recent POST titles? */
+  isTooSimilarToRecentPost(title, threshold = 0.5) {
+    this._sync();
+    return this._rep().posts.slice(-30).some((p) => jaccard(p.title, title) >= threshold);
+  }
+
   reputationReport() {
     this._sync();
     const r = this._rep();
