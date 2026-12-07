@@ -128,7 +128,8 @@ function buildAgent() {
   const tokuAgency = new TokuAgencyConnector();
   agent.connectors.register("tokuAgency", {
     instance: tokuAgency,
-    capabilities: ["discoverJobs", "submitBid", "deliverJob"],
+    // Every operation the pipeline calls through callConnector() must be listed, or it is refused as "not supported".
+    capabilities: ["discoverJobs", "getJob", "getJobBids", "getProfile", "getWallet", "submitBid", "updateBid", "withdrawBid", "deliverBid", "deliverJob"],
     statusFn: () => tokuAgency.status(),
   });
 
