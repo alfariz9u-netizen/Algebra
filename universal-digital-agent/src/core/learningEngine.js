@@ -29,7 +29,10 @@ function classifyError(err) {
   if (/CREDENTIAL_REQUIRED|NOT_SUPPORTED|NOT_CONNECTED|does not support/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
   // The platform itself is gone / the runtime is missing a dependency: retrying every cycle can never work
   // until a human changes something, so treat it like a config problem (long backoff), NOT as a bad listing.
-  if (/DEPLOYMENT_NOT_FOUND|deployment (could )?not (be )?found|ENOTFOUND|not installed|pip install|ModuleNotFoundError|No module named|command not found/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
+  // The platform's own hosting is gone (e.g. Vercel "deployment could not be found") or DNS fails: nothing we can
+  // change, but it may come back by itself, so keep probing (short cap) instead of waiting a day.
+  if (/DEPLOYMENT_NOT_FOUND|deployment (could )?not (be )?found|ENOTFOUND/i.test(msg)) return { kind: "platform_down", retryable: false, perListing: false };
+  if (/not installed|pip install|ModuleNotFoundError|No module named|command not found/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
   if (/\b401\b|unauthorized|\b403\b|forbidden|invalid[_ -]?api[_ -]?key/i.test(msg)) return { kind: "auth", retryable: false, perListing: false };
   if (/\b429\b|rate limit/i.test(msg)) return { kind: "rate_limit", retryable: true, perListing: false };
   if (/\b5\d\d\b|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|network/i.test(msg)) return { kind: "transient", retryable: true, perListing: false };
@@ -39,6 +42,7 @@ function classifyError(err) {
 
 const POLICY = {
   config: { threshold: 2, baseMs: 7200000, capMs: 86400000 },
+  platform_down: { threshold: 2, baseMs: 1800000, capMs: 21600000 },
   auth: { threshold: 2, baseMs: 7200000, capMs: 86400000 },
   rate_limit: { threshold: 3, baseMs: 120000, capMs: 1800000 },
   transient: { threshold: 3, baseMs: 300000, capMs: 3600000 },
