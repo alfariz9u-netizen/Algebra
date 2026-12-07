@@ -75,12 +75,14 @@ class AgentBrain {
     let streak = 0, kind = null;
     for (let i = recent.length - 1; i >= 0; i--) {
       const e = recent[i];
-      if (e.type !== "task_failed" || !e.failureKind || !["auth", "config"].includes(e.failureKind)) break;
+      if (e.type !== "task_failed" || !e.failureKind || !["auth", "config", "platform_down"].includes(e.failureKind)) break;
       if (kind && e.failureKind !== kind) break;
       kind = e.failureKind; streak++;
     }
     if (streak < this.cfg.failStreak) return { blocked: false };
-    const advice = kind === "auth" ? "credential rejected (401/403): renew the API key/token in Render env" : "connector not configured/supported: set its env vars or disable it";
+    const advice = kind === "auth" ? "credential rejected (401/403): renew the API key/token in Render env"
+      : kind === "platform_down" ? "the platform's own hosting is unreachable (e.g. Vercel deployment not found): nothing to fix on our side, probing until it returns"
+      : "connector not configured/supported: set its env vars or disable it";
     return { blocked: true, kind, streak, advice };
   }
 
