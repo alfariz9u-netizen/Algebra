@@ -25,6 +25,8 @@
     "@coinbase/cdp-sdk": "latest",
     "@x402/core": "latest",
     "@x402/evm": "latest",
+    "@x402/svm": "latest",
+    "@x402/extensions": "latest",
     "@x402/express": "latest"
   },
   "license": "UNLICENSED",
