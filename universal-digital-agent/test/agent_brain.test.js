@@ -442,7 +442,7 @@ test("universalAgent post hook: records the post id, uses the chosen community, 
   const fake = Object.create(UniversalAgent.prototype);
   Object.assign(fake, {
     learning, agentId: "a", audit: { record() {} },
-    economics: { summary: () => ({ countsByType: { t: 7 }, totalCostUsd: 0.5, totalConfirmedPaymentsUsd: 0, pendingPaymentsUsd: 0 }) },
+    economics: { summary: () => ({ countsByType: { task_completed: 7, task_discovered: 9000 }, totalCostUsd: 0.5, totalConfirmedPaymentsUsd: 0, pendingPaymentsUsd: 0 }) },
     _moltbookPostState: { lastPostAt: 0, titleHashes: new Set() }, _saveMoltbookState() {},
     connectors: { getOptional: () => ({ status: () => "CONNECTED", createPost: async (x) => { created.push(x); return { post: { id: "NP1" } }; }, extractChallenge: () => null }) },
     modelRouter: { generate: async () => ({ text }) },
