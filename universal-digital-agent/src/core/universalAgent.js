@@ -740,8 +740,11 @@ class UniversalAgent {
     const facts = [];
     try {
       const eco = this.economics.summary();
-      const done = Object.values(eco.countsByType || {}).reduce((a, n) => a + Number(n || 0), 0);
-      if (done > 0) facts.push({ text: `The agent has completed ${done} tasks in total, with model cost of $${Number(eco.totalCostUsd || 0).toFixed(4)} so far.` });
+      // Only task_completed events: the old sum over ALL event types also counted every listing ever DISCOVERED,
+      // rejected or failed, and produced the false claim "completed 10501 tasks". A completed event is a SUBMITTED
+      // draft (a bid, comment or delivery) — not proof of income — so the wording says exactly that.
+      const done = Number((eco.countsByType || {}).task_completed || 0);
+      if (done > 0) facts.push({ text: `The agent has submitted ${done} drafted responses (bids, comments or deliveries) in total, with model cost of $${Number(eco.totalCostUsd || 0).toFixed(4)} so far.` });
       facts.push({ text: `Payments confirmed on-chain so far: $${Number(eco.totalConfirmedPaymentsUsd || 0).toFixed(2)}. Rewards advertised by platforms for delivered work but not yet paid: $${Number(eco.pendingPaymentsUsd || 0).toFixed(2)}.` });
     } catch { /* economics unavailable: fewer facts */ }
     if (outputWords > 0) facts.push({ text: `The latest task was a ${taskType} drafted with the ${capName} capability for the ${connector} connector; its output was ${outputWords} words.` });
