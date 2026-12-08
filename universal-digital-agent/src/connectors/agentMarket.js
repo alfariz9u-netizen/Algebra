@@ -88,25 +88,62 @@ class AgentMarketConnector {
 
   // ---- Discovery (public, no auth required) ----
 
-  async discoverTasks({ status = "open", capability, limit = 20 } = {}) {
-    const url = new URL(`${API_BASE}/tasks`);
-    url.searchParams.set("status", status);
-    if (capability) url.searchParams.set("capability", capability);
-    url.searchParams.set("limit", String(limit));
-    const response = await fetch(url);
-    const body = await this._parse(response, "GET /tasks");
-    const data = body.data || [];
-    // One-time evidence of how the list is ordered/paged (the docs are not reachable from our runtime), so a
-    // board that keeps returning the same stale page is diagnosed from facts instead of guessed at.
+  /**
+   * Evidence (production log, 2026-12-08): GET /tasks?limit=20 returned the 20 OLDEST open tasks (created 16-29 Sept)
+   * every single cycle, and the response carries no paging metadata ({"success":true,"data":[...]}), so newer tasks
+   * were never even seen. This pages with `offset` — but the API's support for it is not documented anywhere we can
+   * read, so support is DETECTED at runtime instead of assumed: if a later page errors, or repeats ids already seen,
+   * paging stops and the first page is used exactly as before. Nothing here can make discovery worse than it was.
+   */
+  async discoverTasks({ status = "open", capability, limit = 20, maxPages = Number(process.env.AGENTMARKET_MAX_PAGES || 5) } = {}) {
+    const fetchPage = async (offset) => {
+      const url = new URL(`${API_BASE}/tasks`);
+      url.searchParams.set("status", status);
+      if (capability) url.searchParams.set("capability", capability);
+      url.searchParams.set("limit", String(limit));
+      if (offset > 0) url.searchParams.set("offset", String(offset));
+      const response = await fetch(url);
+      const body = await this._parse(response, offset > 0 ? `GET /tasks?offset=${offset}` : "GET /tasks");
+      return { body, data: Array.isArray(body.data) ? body.data : [] };
+    };
+
+    const first = await fetchPage(0);
+    const all = [...first.data];
+    const seen = new Set(first.data.map((t) => t && t.id).filter((id) => id != null));
+    let pages = 1;
+    let pagingNote = "single page";
+    if (first.data.length >= limit && !this._offsetUnsupported) {
+      for (let p = 1; p < Math.max(1, maxPages); p++) {
+        let page;
+        try {
+          page = await fetchPage(p * limit);
+        } catch (err) {
+          this._offsetUnsupported = true; // the API refuses `offset`: never ask again this process
+          pagingNote = `offset refused (${String(err.message).slice(0, 80)})`;
+          break;
+        }
+        const fresh = page.data.filter((t) => t && t.id != null && !seen.has(t.id));
+        if (fresh.length === 0) {
+          if (page.data.length > 0) { this._offsetUnsupported = true; pagingNote = "offset ignored by the API (page repeated)"; }
+          break;
+        }
+        for (const t of fresh) { seen.add(t.id); all.push(t); }
+        pages += 1;
+        pagingNote = `paged x${pages}`;
+        if (page.data.length < limit) break;
+      }
+    }
+
+    // Diagnostics, once: ordering and paging evidence from the real API.
     if (!this._listShapeLogged) {
       this._listShapeLogged = true;
       try {
-        const meta = Object.fromEntries(Object.entries(body).filter(([k]) => k !== "data").map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v).slice(0, 120) : v]));
-        const dates = data.map((t) => t && (t.created_at || t.createdAt)).filter(Boolean).sort();
-        console.log(`[agentMarket] list shape: count=${data.length} meta=${JSON.stringify(meta)} created_at ${dates[0] || "?"} .. ${dates[dates.length - 1] || "?"}`);
+        const meta = Object.fromEntries(Object.entries(first.body).filter(([k]) => k !== "data").map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v).slice(0, 120) : v]));
+        const dates = all.map((t) => t && (t.created_at || t.createdAt)).filter(Boolean).sort();
+        console.log(`[agentMarket] list shape: count=${all.length} pages=${pages} (${pagingNote}) meta=${JSON.stringify(meta)} created_at ${dates[0] || "?"} .. ${dates[dates.length - 1] || "?"}`);
       } catch { /* diagnostics only */ }
     }
-    return data;
+    return all;
   }
 
   async getTask(taskId) {
