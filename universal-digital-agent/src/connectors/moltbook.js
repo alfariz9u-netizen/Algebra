@@ -113,7 +113,9 @@ function extractNumbers(normalized) {
 }
 
 const OPERATION_HINTS = [
-  { keys: ["multipl", "times", "product", "per ", "each", "times as"], op: "*" },
+  // "per" is deliberately NOT here: in these puzzles it is a unit ("meters per second", seen in production), and as a
+  // multiplication hint it produced 161 (= 23 x 7) for "23 m per second, slows down by 7" (the answer is 16).
+  { keys: ["multipl", "times", "product", "each", "times as"], op: "*" },
   { keys: ["divid", "quotient", "split", "share", "per group"], op: "/" },
   { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain", "loses", "lost", "decreas", "drops"], op: "-" },
   { keys: ["add", "plus", "total", "sum", "combined", "together", "altogeth", "gain", "increas"], op: "+" },
@@ -198,7 +200,24 @@ function solveChallenge(challengeText) {
   } else {
     values = numbersFromStream(stream);
   }
-  const op = detectOperationInStream(stream);
+  let op = detectOperationInStream(stream);
+  // An explicit "+" or "*" in the raw text is an operator, not noise (the obfuscation noise seen in production is
+  // ] [ ^ ~ / \\ | { } < > - . ' ,). It outranks stray words such as the question word "total" ("23 * 4 ... total
+  // force" was read as 23 + 4 = 27). Both symbols present -> ambiguous.
+  const hasPlus = text.includes("+"), hasStar = text.includes("*");
+  const wordOp = op;
+  if (hasPlus && hasStar) op = "ambiguous";
+  else if (hasPlus) op = "+";
+  else if (hasStar) op = "*";
+  // Symbol and wording disagree ("32 newtons* and 14 newtons, total force": "*" says multiply, "total" says add).
+  // Production 2026-12-08 17:47: the models answered 32+14=46 and the platform said "Incorrect answer", so the words
+  // cannot be trusted over the symbol and the symbol cannot be trusted over the words: nobody may guess. The caller
+  // refuses to submit anything for such a puzzle (a flag, not just "no answer", so the model readings cannot override it).
+  if ((hasPlus || hasStar) && !(hasPlus && hasStar) && wordOp && wordOp !== "ambiguous" && wordOp !== op) {
+    const e = new Error(`Moltbook challenge: symbol "${op}" contradicts the wording ("${wordOp}") in "${text.slice(0, 200)}"`);
+    e.conflict = true;
+    throw e;
+  }
 
   if (op === "ambiguous") {
     throw new Error(`Moltbook challenge: ambiguous operation in "${text.slice(0, 200)}"`);
@@ -259,7 +278,13 @@ class MoltbookConnector {
 
     const text = String(challengeText).slice(0, 600);
     let keyword = null;
-    try { keyword = solveChallenge(text); } catch { keyword = null; }
+    let conflict = false;
+    try { keyword = solveChallenge(text); } catch (e) { keyword = null; conflict = !!(e && e.conflict); }
+
+    // Conflicting symbol/wording: refuse now, before paying for two model calls that cannot change the outcome.
+    if (conflict) {
+      throw new Error(`could not solve challenge safely (symbol-vs-wording conflict, no model call made) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
+    }
 
     // The two readings are independent: ask both at once (a challenge code expires, so latency matters).
     const [partsOut, answerOut] = await Promise.allSettled([this._llmReader(text, "parts"), this._llmReader(text, "answer")]);
@@ -288,13 +313,27 @@ class MoltbookConnector {
       if (m) viaAnswer = Number(m[0]).toFixed(2);
     } catch { viaAnswer = null; }
 
-    if (!viaParts || !viaAnswer || viaParts !== viaAnswer || (keyword && keyword !== viaParts)) {
+    // Decision rule (every case below happened in production on 2026-12-08):
+    //  - both model readings agree and the keyword solver either abstained or agrees  -> submit;
+    //  - one model reading failed (null) but the other equals the keyword solver      -> submit (two independent methods);
+    //  - anything else (readings disagree, or keyword contradicts two agreeing readings) -> refuse, nothing is guessed.
+    // The keyword solver's root causes were fixed (unit word "per", explicit "+"/"*" symbols), which is what makes it
+    // trustworthy enough to keep as a veto.
+    let agreed = null;
+    if (conflict) {
+      // never submit: see solveChallenge
+    } else if (viaParts && viaAnswer) {
+      if (viaParts === viaAnswer && (!keyword || keyword === viaParts)) agreed = viaParts;
+    } else if (keyword && (viaParts === keyword || viaAnswer === keyword)) {
+      agreed = keyword;
+    }
+    if (!agreed) {
       // The puzzle itself is logged so a refusal can be judged from evidence (it is a public arithmetic puzzle).
-      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword}) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
+      throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword}${conflict ? " symbol-vs-wording conflict" : ""}) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
     }
     this._verifyWindow().n += 1;
-    this._lastChallenge = { text, answer: viaParts, at: Date.now() };
-    return viaParts;
+    this._lastChallenge = { text, answer: agreed, at: Date.now() };
+    return agreed;
   }
 
   /** Rolling 24h window of verification activity: n = answers submitted, wrong = answers Moltbook rejected. */
