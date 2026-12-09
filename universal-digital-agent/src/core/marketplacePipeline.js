@@ -307,6 +307,14 @@ class MarketplacePipeline {
     const reason = String((cause && cause.message) || cause || "unknown").replace(/\s+/g, " ").slice(0, 240);
     const failureKind = forcedKind || LearningEngine.classifyError(cause).kind;
     this.agent.economics.record({ type: "task_failed", taskId, connector, reason, failureKind });
+    // Visible in the logs once per distinct cause (task_failed events used to be the only trace, and a connector whose
+    // circuit kept re-opening with kind "unknown" gave no hint WHY). Ids are stripped so repeats collapse.
+    this._loggedFailures = this._loggedFailures || new Set();
+    const key = `${connector}|${failureKind}|${reason.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}|\d+/gi, "#").slice(0, 120)}`;
+    if (!this._loggedFailures.has(key) && this._loggedFailures.size < 200) {
+      this._loggedFailures.add(key);
+      console.warn(`[pipeline:${connector}] task failed (${failureKind}): ${reason.slice(0, 200)}`);
+    }
   }
 
   async _processOpportunity(strategy, opportunity) {
