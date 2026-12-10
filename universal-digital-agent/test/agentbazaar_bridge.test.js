@@ -38,7 +38,7 @@ test("FIX (AgentBazaar #308): the bridge passes an explicit base_url to SyncAgen
   assert.ok(loggedCall, "SyncAgentBazaarClient must actually have been constructed");
   assert.strictEqual(
     loggedCall.base_url,
-    "https://agentbazaar.dev",
+    "https://www.agentbazaar.dev",
     "must default to the real API host, not leave base_url unset (which was redirecting with a 308)"
   );
 });
@@ -54,6 +54,6 @@ test("FIX (AgentBazaar #308): the 'call' command (which also needs a keypair) st
   // args defaults to {} since no json_args were passed — that's fine, we
   // only care that base_url made it through to the client constructor.
   assert.strictEqual(result.status, 0, `bridge should exit cleanly; stderr: ${result.stderr}`);
-  assert.strictEqual(loggedCall.base_url, "https://agentbazaar.dev");
+  assert.strictEqual(loggedCall.base_url, "https://www.agentbazaar.dev");
   assert.strictEqual(loggedCall.keypair, "fake-keypair");
 });
