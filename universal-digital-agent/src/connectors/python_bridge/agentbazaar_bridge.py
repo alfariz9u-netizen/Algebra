@@ -17,7 +17,7 @@ Requires:
     ~/.config/solana/id.json or via the SOLANA_PRIVATE_KEY env var, per the
     package's own load_keypair() convention.
     Optional: AGENTBAZAAR_API_URL to override the default base URL
-    (https://agentbazaar.dev) the SDK client connects to.
+    (https://www.agentbazaar.dev) the SDK client connects to.
 
 Every response is printed to stdout as a single JSON line so the Node side
 can parse it without scraping human-readable text.
@@ -51,7 +51,7 @@ def main():
     # AGENTBAZAAR_API_URL for whichever environment needs a different host
     # (e.g. a staging API) without editing this file.
     import os
-    base_url = os.environ.get("AGENTBAZAAR_API_URL", "https://agentbazaar.dev")
+    base_url = os.environ.get("AGENTBAZAAR_API_URL", "https://www.agentbazaar.dev")
 
     try:
         if command == "list_agents":
