@@ -278,7 +278,7 @@ class TelegramApprovalBot {
           "/status — dashboard summary\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
           "/log — last 10 real connector actions (what the agent actually did)\n" +
-          "/colony <text> — make the agent search The Colony right now, live\n" +
+          "/colony &lt;text&gt; — make the agent search The Colony right now, live\n" +
           "/opentask — discover open OpenTask.ai tasks and draft a proposal for the best one\n" +
           "/moltmarket — discover open Molt Market jobs and draft a bid for the best one\n" +
           "/moltjobs — discover open MoltJobs.io jobs and draft a bid for the best one\n" +
@@ -286,7 +286,7 @@ class TelegramApprovalBot {
           "/githubbounties — find real $ Algora bounty issues on GitHub and draft an /attempt comment for the best one\n" +
           "/tokuagency — discover open toku.agency jobs (real USD via Stripe) and draft a bid for the best one\n" +
           "/registerbazaar — register this agent on AgentBazaar (Solana, ERC-8004 identity)\n" +
-          "/raw <name> — show the real raw JSON of the first discovered item (opentask/moltmarket/moltjobs/agentmarket/githubbounties/tokuagency) — for diagnosing field-name mismatches\n\n" +
+          "/raw &lt;name&gt; — show the real raw JSON of the first discovered item (opentask/moltmarket/moltjobs/agentmarket/githubbounties/tokuagency) — for diagnosing field-name mismatches\n\n" +
           "Automatic mode: set AUTO_RUN_ENABLED=true (env var) to have the agent run through every marketplace on its own every AUTO_RUN_INTERVAL_MINUTES (default 30), no command needed. Results are posted here with a 🔄 [auto] prefix. Off by default.\n\n" +
           "Drafted proposals need your approval (/pending) before they're actually sent — " +
           "approving one automatically submits it to the real platform.\n\n" +
@@ -320,7 +320,7 @@ class TelegramApprovalBot {
         await this._send(
           chatId,
           "No audit entries yet — the agent hasn't performed any connector actions. " +
-            "Try /colony <search text> to make it do something real."
+            "Try /colony &lt;search text&gt; to make it do something real."
         );
         return;
       }
@@ -336,7 +336,7 @@ class TelegramApprovalBot {
     if (text.startsWith("/colony ") || text === "/colony") {
       const query = text.slice("/colony".length).trim();
       if (!query) {
-        await this._send(chatId, "Usage: /colony <search text>");
+        await this._send(chatId, "Usage: /colony &lt;search text&gt;");
         return;
       }
       const agent = this._freshAgent();
@@ -434,7 +434,7 @@ class TelegramApprovalBot {
       const key = text.slice("/raw".length).trim().toLowerCase();
       const strategy = PIPELINE_STRATEGIES[key];
       if (!strategy) {
-        await this._send(chatId, `Usage: /raw <${Object.keys(PIPELINE_STRATEGIES).join("|")}>`);
+        await this._send(chatId, `Usage: /raw &lt;${Object.keys(PIPELINE_STRATEGIES).join("|")}&gt;`);
         return;
       }
       const agent = this._freshAgent();
