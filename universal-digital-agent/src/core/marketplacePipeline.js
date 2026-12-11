@@ -62,9 +62,21 @@ class MarketplacePipeline {
     this.agent = agent;
     this.learning = agent.learning;
     this._staleIds = {};   // connector -> { since, ids:Set } listings already judged dead/duplicate: never re-scored or re-counted
+    this._discoveredSeen = {}; // connector -> Set of listing ids already written to the ledger as task_discovered (bounded)
     this._idle = {};       // connector -> consecutive cycles with nothing new to work on
     this._tick = {};
     this._trackedBids = new Map(); // agentMarket task id -> last seen status
+  }
+
+  /** true the first time this connector's listing id is seen by this process (ids without a value always count). */
+  _firstTimeSeen(connector, id) {
+    if (id === undefined || id === null || id === "") return true;
+    const seen = this._discoveredSeen[connector] || (this._discoveredSeen[connector] = new Set());
+    const key = String(id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (seen.size > 5000) seen.delete(seen.values().next().value); // oldest out; a re-seen very old id is just counted once more
+    return true;
   }
 
   _checkApproval(permissionAction) {
@@ -244,7 +256,9 @@ class MarketplacePipeline {
     );
     const opportunities = scoredOrNull.filter(Boolean);
     for (const opp of opportunities) {
-      this.agent.economics.record({ type: "task_discovered", connector: strategy.connectorName });
+      // One ledger row per listing, not per cycle: production 2026-12-11 had 14,637 task_discovered rows (93% of the
+      // whole ledger) because the same ~20 agentMarket/toku/moltJobs listings were re-written every 30 minutes.
+      if (this._firstTimeSeen(strategy.connectorName, opp.id)) this.agent.economics.record({ type: "task_discovered", connector: strategy.connectorName });
       if (this.learning) opp.successProbability = this.learning.calibratedSuccessProbability(strategy.connectorName, opp.successProbability);
       if (brain) {
         opp.realizationRate = plan.realizationRate; // an advertised reward is a hope: discount by what this connector really pays
