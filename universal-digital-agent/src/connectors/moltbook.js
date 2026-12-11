@@ -117,7 +117,7 @@ const OPERATION_HINTS = [
   // multiplication hint it produced 161 (= 23 x 7) for "23 m per second, slows down by 7" (the answer is 16).
   { keys: ["multipl", "times", "product", "each", "times as"], op: "*" },
   { keys: ["divid", "quotient", "split", "share", "per group"], op: "/" },
-  { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain", "loses", "lost", "decreas", "drops"], op: "-" },
+  { keys: ["subtract", "minus", "less", "differ", "remov", "left", "remain", "loses", "lost", "decreas", "drops", "reduc"], op: "-" },
   { keys: ["add", "plus", "total", "sum", "combined", "together", "altogeth", "gain", "increas"], op: "+" },
 ];
 
@@ -316,6 +316,7 @@ class MoltbookConnector {
     // Decision rule (every case below happened in production on 2026-12-08):
     //  - both model readings agree and the keyword solver either abstained or agrees  -> submit;
     //  - one model reading failed (null) but the other equals the keyword solver      -> submit (two independent methods);
+    //  - parts reading and keyword solver agree while the direct answer reading differs     -> submit (2 independent methods);
     //  - anything else (readings disagree, or keyword contradicts two agreeing readings) -> refuse, nothing is guessed.
     // The keyword solver's root causes were fixed (unit word "per", explicit "+"/"*" symbols), which is what makes it
     // trustworthy enough to keep as a veto.
@@ -324,6 +325,10 @@ class MoltbookConnector {
       // never submit: see solveChallenge
     } else if (viaParts && viaAnswer) {
       if (viaParts === viaAnswer && (!keyword || keyword === viaParts)) agreed = viaParts;
+      // Production 2026-12-10 23:28: parts=16 and the deterministic keyword solver=16, the direct "answer" reading said 13
+      // (it does the arithmetic in the model's head and was wrong in every logged disagreement). Two independent methods
+      // that compute the same number outvote it; the keyword solver abstains on anything ambiguous, so this never guesses.
+      else if (keyword && viaParts === keyword) agreed = keyword;
     } else if (keyword && (viaParts === keyword || viaAnswer === keyword)) {
       agreed = keyword;
     }
