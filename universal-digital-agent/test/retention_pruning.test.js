@@ -89,9 +89,11 @@ async function main() {
   console.log("PASS: the rollup itself survives a restart — pruned financial history is never lost, even across process restarts");
 
   // ============ _recordedFinancialTaskIds unbounded growth (FIX) ============
-  // Small cap via env override so the test doesn't need 10,000+ real
-  // records to exercise the eviction path.
-  process.env.ECONOMICS_MAX_FINANCIAL_DEDUPE_KEYS = "5";
+  // The index is a Map capped on EVERY record() (env MAX_FINANCIAL_IDS, oldest keys evicted first); the exhaustive
+  // cap/eviction/prune tests live in test/financial_ids_bounded.test.js. This block only keeps the end-to-end check
+  // inside the retention flow. (It used to assert the superseded design: an uncapped Set trimmed only by prune(),
+  // env ECONOMICS_MAX_FINANCIAL_DEDUPE_KEYS, which no longer exists, so this test failed for a stale reason.)
+  process.env.MAX_FINANCIAL_IDS = "5";
   delete require.cache[require.resolve("../src/core/economicIntelligence")];
   const EconomicIntelligenceCapped = require("../src/core/economicIntelligence");
   const dedupeDir = fs.mkdtempSync(path.join(os.tmpdir(), "uda-dedupe-cap-test-"));
@@ -100,15 +102,9 @@ async function main() {
   for (let i = 0; i < 8; i++) {
     econCapped.record({ type: "task_completed", taskId: `task-${i}`, revenueUsd: 1, costUsd: 0 });
   }
-  assert.strictEqual(
-    econCapped._recordedFinancialTaskIds.size,
-    8,
-    "the Set itself isn't capped on every record() — only prune() evicts, per the requirement"
-  );
-
-  const cappedPruneResult = econCapped.prune({ maxEntries: 1000 }); // no events are old/excess enough to remove by count/age
-  assert.strictEqual(cappedPruneResult.dedupeKeysRemoved, 3, "prune() must evict exactly (size - cap) = 8 - 5 = 3 oldest keys");
-  assert.strictEqual(econCapped._recordedFinancialTaskIds.size, 5, "the Set must be capped at the configured size after prune()");
+  assert.strictEqual(econCapped._recordedFinancialTaskIds.size, 5, "the index is capped at MAX_FINANCIAL_IDS as records arrive");
+  econCapped.prune({ maxEntries: 1000 }); // nothing old/excess enough to remove: the cap must still hold after prune()
+  assert.strictEqual(econCapped._recordedFinancialTaskIds.size, 5, "the index must stay capped after prune()");
 
   // The newest keys (task-3..task-7) must survive; the oldest (task-0..task-2) are evicted.
   for (let i = 3; i < 8; i++) {
@@ -128,7 +124,7 @@ async function main() {
   console.log("PASS: _recordedFinancialTaskIds is capped during prune(), evicting oldest-first, without losing dedup coverage for recent tasks");
 
   fs.rmSync(dedupeDir, { recursive: true, force: true });
-  delete process.env.ECONOMICS_MAX_FINANCIAL_DEDUPE_KEYS;
+  delete process.env.MAX_FINANCIAL_IDS;
 
   // ============ recordPayment() idempotency (FIX: real revenue source) ============
   delete require.cache[require.resolve("../src/core/economicIntelligence")];
@@ -145,7 +141,9 @@ async function main() {
   });
   assert.strictEqual(first.duplicate, undefined, "the first recording of a real payment must not be reported as a duplicate");
   assert.strictEqual(econPayments.summary().totalConfirmedPaymentsUsd, 5.5);
-  assert.strictEqual(econPayments.summary().totalRevenueUsd, 0, "recordPayment must never touch totalRevenueUsd — that stays task_completed's field, kept separate on purpose");
+  // Revenue is now DEFINED as confirmed on-chain payments (+ any legacy task_completed revenue, none here): it is
+  // the single money figure, so it equals totalConfirmedPaymentsUsd. (The old assertion said it must stay 0.)
+  assert.strictEqual(econPayments.summary().totalRevenueUsd, 5.5, "revenue == confirmed payments (the only real income source)");
 
   // The watcher re-scans a rolling window every cycle — it WILL see this
   // exact transaction again. Re-recording it must not double the total.
@@ -177,8 +175,9 @@ async function main() {
   assert.strictEqual(dupeAfterRestart.duplicate, true, "idempotency must hold across a restart, not just in-memory");
   assert.strictEqual(econPaymentsReloaded.summary().totalConfirmedPaymentsUsd, 7.75);
 
-  assert.throws(() => econPaymentsReloaded.recordPayment({ amountUsd: 1, txSignature: "" }), /txSignature is required/);
-  assert.throws(() => econPaymentsReloaded.recordPayment({ amountUsd: -1, txSignature: "x" }), /must be a positive number/);
+  assert.throws(() => econPaymentsReloaded.recordPayment({ amountUsd: 1, txSignature: "x" }), /taskId is required/); // the task id is the idempotency key
+  // (txSignature is optional metadata now: the task id is the idempotency key, and a signature, when given, also dedupes.)
+  assert.throws(() => econPaymentsReloaded.recordPayment({ taskId: "task-Z", amountUsd: -1, txSignature: "x" }), /must be a positive number/);
   console.log("PASS: recordPayment() is idempotent by real transaction signature, survives restarts, and never inflates totalRevenueUsd directly");
 
   fs.rmSync(paymentDir, { recursive: true, force: true });
