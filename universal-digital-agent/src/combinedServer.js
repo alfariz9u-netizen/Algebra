@@ -173,6 +173,32 @@ function startMarketplaceScheduler(agent) {
 }
 
 /**
+ * Daily retention. Nothing in production used to call prune(): economic_events (and the Supabase table behind it) only
+ * ever grew (~1,600 rows/day before the discovery de-duplication). Pruning folds the removed rows into the persisted
+ * rollup (financial totals stay exact; test/retention_pruning.test.js) and deletes them in ONE Postgres transaction
+ * (economic_prune). Defaults: keep at most 30,000 events and nothing older than 120 days; override with
+ * ECONOMICS_MAX_ENTRIES / ECONOMICS_MAX_AGE_MS, or turn off with MAINTENANCE_ENABLED=false.
+ */
+function startMaintenanceScheduler(agent) {
+  if (String(process.env.MAINTENANCE_ENABLED).toLowerCase() === "false") return () => {};
+  const maxEntries = Number(process.env.ECONOMICS_MAX_ENTRIES) > 0 ? Number(process.env.ECONOMICS_MAX_ENTRIES) : 30000;
+  const maxAgeMs = Number(process.env.ECONOMICS_MAX_AGE_MS) > 0 ? Number(process.env.ECONOMICS_MAX_AGE_MS) : 120 * 24 * 3600 * 1000;
+  const run = () => {
+    try {
+      const e = agent.economics.prune({ maxAgeMs, maxEntries });
+      const l = agent.learning.prune({ maxAgeMs });
+      console.log(`[maintenance] economics: ${e.before} -> ${e.after} events (removed ${e.removed}); learning state removed ${l.removed}`);
+    } catch (err) {
+      console.error(`[maintenance] failed (will retry tomorrow): ${err.message}`);
+    }
+  };
+  const first = setTimeout(run, 30 * 60 * 1000);
+  const timer = setInterval(run, 24 * 3600 * 1000);
+  for (const t of [first, timer]) if (t.unref) t.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
+}
+
+/**
  * Starts the real-payment confirmation loop. Only actually scans a
  * network once a wallet address is configured for it
  * (PAYMENT_WALLET_SOLANA / PAYMENT_WALLET_BASE) — with neither set, this
@@ -284,11 +310,13 @@ async function main() {
   const bot = startTelegramBot(agent);
   const stopScheduler = startMarketplaceScheduler(agent);
   const stopPaymentWatcher = startPaymentWatcher(agent);
+  const stopMaintenance = startMaintenanceScheduler(agent);
 
   const shutdown = (signal) => {
     console.log(`${signal} received, shutting down.`);
     stopScheduler();
     stopPaymentWatcher();
+    stopMaintenance();
     if (bot) bot.stop();
     // Give queued Supabase writes a moment to land before the process exits.
     const closeServer = () => server.close(() => process.exit(0));
@@ -307,4 +335,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, STRATEGIES, makeRoundRunner, startMarketplaceScheduler, startTelegramBot, startPaymentWatcher };
+module.exports = { main, STRATEGIES, makeRoundRunner, startMarketplaceScheduler, startTelegramBot, startPaymentWatcher, startMaintenanceScheduler };
