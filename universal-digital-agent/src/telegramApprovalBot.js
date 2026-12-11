@@ -53,6 +53,9 @@ const ApprovalQueue = require("./core/approvalQueue");
 const UniversalAgent = require("./core/universalAgent");
 const { redact } = require("./core/auditLog");
 const { JsonFileStore } = require("./core/persistence/fileStore");
+const backup = require("./services/backup");
+const { SupabaseState } = require("./core/persistence/supabaseState");
+const TELEGRAM_MAX_FILE_BYTES = 49 * 1024 * 1024; // the Bot API accepts uploads up to 50 MB
 // buildAgent() is the SAME agent construction used by the CLI (index.js) —
 // it registers all real connectors (Colony, GitHub, OpenTask, MoltMarket,
 // MCP, A2A). Using it here (instead of a bare `new UniversalAgent()`) is
@@ -123,6 +126,7 @@ class TelegramApprovalBot {
     fetchImpl = typeof fetch !== "undefined" ? fetch : undefined,
     agent = null, // the process's SHARED agent (combinedServer passes it); otherwise one is built lazily and reused
     allowedUserIds = process.env.TELEGRAM_ALLOWED_USER_IDS,
+    backupRemote = null, // SupabaseState for backups (tests inject a fake); built from env on first use otherwise
   } = {}) {
     if (!botToken) {
       throw new Error("TELEGRAM_BOT_TOKEN is not set. Create a bot via @BotFather and set the token.");
@@ -161,6 +165,8 @@ class TelegramApprovalBot {
     this._fetch = fetchImpl;
     this._notifiedStore = new JsonFileStore(path.join(persistDir, "telegram-notified.json"), { encryptionKey });
     this._notified = new Set(this._notifiedStore.load([]));
+    this._backupRemote = backupRemote;
+    this._backupBusy = false;
     this._updateOffset = 0;
     this._running = false;
     this._notifyTimer = null;
@@ -183,6 +189,85 @@ class TelegramApprovalBot {
 
   _send(chatId, text, extra = {}) {
     return this._call("sendMessage", { chat_id: chatId, text, parse_mode: "HTML", ...extra });
+  }
+
+  /** Upload a file (Buffer) to a chat. multipart/form-data, so it cannot go through _call (JSON only). */
+  async _sendDocument(chatId, buffer, filename, caption = "") {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    if (caption) form.append("caption", caption.slice(0, 1000));
+    form.append("document", new Blob([buffer], { type: "application/gzip" }), filename);
+    const res = await this._fetch(`${TELEGRAM_API}/bot${this.botToken}/sendDocument`, { method: "POST", body: form });
+    const data = await res.json();
+    if (!data.ok) throw new Error(`Telegram API error on sendDocument: ${data.description || res.status}`);
+    return data.result;
+  }
+
+  _backupSource() {
+    if (!this._backupRemote) this._backupRemote = new SupabaseState();
+    return this._backupRemote;
+  }
+
+  /**
+   * Build a backup and send it to every allowed chat. Returns { ok, summary }.
+   * Never throws: a failed backup must not take the bot down.
+   */
+  async runBackup(scope) {
+    if (this._backupBusy) return { ok: false, summary: "a backup is already running" };
+    this._backupBusy = true;
+    try {
+      const remote = this._backupSource();
+      const made = await backup.createBackup({ remote, scope });
+      if (made.bytes > TELEGRAM_MAX_FILE_BYTES) {
+        return { ok: false, summary: `backup is ${(made.bytes / 1048576).toFixed(1)} MB, over Telegram's 50 MB limit` };
+      }
+      const counts = Object.entries(made.counts).map(([t, n]) => `${t}: ${n}`).join(", ");
+      const caption = `Backup (${scope}) ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC\n${counts}\n${(made.bytes / 1024).toFixed(0)} KB`;
+      let delivered = 0;
+      for (const chatId of this.allowedChatIds) {
+        try {
+          await this._sendDocument(chatId, made.buffer, made.filename, caption);
+          delivered += 1;
+        } catch (err) {
+          console.error(`[backup] could not send to chat ${chatId}: ${err.message}`);
+        }
+      }
+      if (delivered === 0) return { ok: false, summary: "could not deliver the file to any chat" };
+      // Record success ONLY after delivery, so a failed send is retried on the next check.
+      const meta = await backup.readMeta(remote);
+      const now = Date.now();
+      meta.lastCore = now;
+      if (scope === "full") meta.lastFull = now;
+      await backup.writeMeta(remote, meta).catch((err) => console.error(`[backup] could not record the backup time: ${err.message}`));
+      console.log(`[backup] ${scope} backup sent (${counts}; ${made.bytes} bytes)`);
+      return { ok: true, summary: `${scope} backup sent: ${counts}` };
+    } catch (err) {
+      console.error(`[backup] ${scope} backup failed: ${err.message}`);
+      return { ok: false, summary: err.message };
+    } finally {
+      this._backupBusy = false;
+    }
+  }
+
+  // Checks hourly whether a backup is due (daily "core", weekly "full"). The last-backup time is kept in Supabase,
+  // so redeploys/restarts do not trigger extra backups. Disable with BACKUP_ENABLED=false.
+  _startBackupScheduler() {
+    if (String(process.env.BACKUP_ENABLED).toLowerCase() === "false") return;
+    const remote = this._backupSource();
+    if (!remote.enabled) return;
+    const check = async () => {
+      try {
+        const scope = backup.dueScope(await backup.readMeta(remote));
+        if (scope) await this.runBackup(scope);
+      } catch (err) {
+        console.error(`[backup] schedule check failed: ${err.message}`);
+      }
+    };
+    console.log("[backup] scheduler enabled: daily core + weekly full backup sent to Telegram");
+    this._backupTimer = setInterval(check, 60 * 60 * 1000);
+    if (this._backupTimer.unref) this._backupTimer.unref();
+    const first = setTimeout(check, 2 * 60 * 1000);
+    if (first.unref) first.unref();
   }
 
   _answerCallback(callbackQueryId, text, showAlert = false) {
@@ -285,6 +370,7 @@ class TelegramApprovalBot {
           "/agentmarket — discover open AgentMarket tasks and draft a bid for the best one\n" +
           "/githubbounties — find real $ Algora bounty issues on GitHub and draft an /attempt comment for the best one\n" +
           "/tokuagency — discover open toku.agency jobs (real USD via Stripe) and draft a bid for the best one\n" +
+          "/backup — send a backup file (core = small daily set, full = everything; default full)\n" +
           "/registerbazaar — register this agent on AgentBazaar (Solana, ERC-8004 identity)\n" +
           "/raw &lt;name&gt; — show the real raw JSON of the first discovered item (opentask/moltmarket/moltjobs/agentmarket/githubbounties/tokuagency) — for diagnosing field-name mismatches\n\n" +
           "Automatic mode: set AUTO_RUN_ENABLED=true (env var) to have the agent run through every marketplace on its own every AUTO_RUN_INTERVAL_MINUTES (default 30), no command needed. Results are posted here with a 🔄 [auto] prefix. Off by default.\n\n" +
@@ -329,6 +415,19 @@ class TelegramApprovalBot {
         return `${when} — <b>${escapeHtml(e.connector || e.action || "?")}</b> ${escapeHtml(e.action || "")} → ${escapeHtml(e.result || "?")}${e.error ? ` (${escapeHtml(e.error)})` : ""}`;
       });
       await this._send(chatId, `Last ${entries.length} audit entries:\n\n` + lines.join("\n"));
+      return;
+    }
+
+    // ---- /backup [core|full] — send a gzipped copy of the agent's Supabase state to this chat ----
+    if (text === "/backup" || text.startsWith("/backup ")) {
+      const arg = text.slice("/backup".length).trim().toLowerCase() || "full";
+      if (arg !== "core" && arg !== "full") {
+        await this._send(chatId, "Usage: /backup &lt;core|full&gt; (default: full)");
+        return;
+      }
+      await this._send(chatId, `⏳ Building the ${arg} backup...`);
+      const r = await this.runBackup(arg);
+      await this._send(chatId, r.ok ? `✅ ${escapeHtml(r.summary)}` : `❌ Backup failed: ${escapeHtml(r.summary)}`);
       return;
     }
 
@@ -674,6 +773,7 @@ class TelegramApprovalBot {
     }, this.notifyIntervalMs);
     await this.notifyPendingApprovals();
     this._startAutoScheduler();
+    this._startBackupScheduler();
 
     while (this._running) {
       let updates;
@@ -699,6 +799,7 @@ class TelegramApprovalBot {
     this._running = false;
     if (this._notifyTimer) clearInterval(this._notifyTimer);
     if (this._autoRunTimer) clearInterval(this._autoRunTimer);
+    if (this._backupTimer) clearInterval(this._backupTimer);
   }
 }
 
