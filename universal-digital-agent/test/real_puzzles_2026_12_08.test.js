@@ -121,3 +121,25 @@ test("real puzzles (afternoon logs): symbol contradicting wording is refused wit
   e.setLlmReader(async (t, mode) => (mode === "answer" ? "UNSURE" : JSON.stringify({ a: 32, b: 15, op: "+" })));
   assert.strictEqual(await e.solveChallengeSafe(gain), "47.00");
 });
+
+// Production 2026-12-10 23:28 UTC: "reduces velocity by seven" (23 -> 16). "reduces" was not a subtraction hint, so the
+// keyword solver abstained, the "answer" reading said 13 and the correct "parts" reading (16) was thrown away.
+test("real puzzle 2026-12-10 23:28: 'reduces ... by' is subtraction; keyword + parts agree even if the answer reading is wrong", async () => {
+  const text = "A] Lo^bSt-Er S[wImS/ At] Tw/eN tY ThReE] Ce^mEtErS /PeR- SeCoNd, BuT] DuE To DrAg - ShE ReDuCeS VeLo^CiTy By SeV eN] Ce^mEtErS, WhAt Is NeW SpEeD?";
+  const c = new MoltbookConnector();
+  assert.strictEqual(c.solveChallenge(text), "16.00");
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "13" : JSON.stringify({ a: 23, b: 7, op: "-" })));
+  assert.strictEqual(await c.solveChallengeSafe(text), "16.00");
+  // and the wrong reading alone never wins: parts wrong + answer wrong -> keyword contradicts both -> refuse
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "13" : JSON.stringify({ a: 23, b: 7, op: "+" })));
+  await assert.rejects(() => c.solveChallengeSafe(text), /could not solve challenge safely/);
+});
+
+// Production 2026-12-10 23:58 UTC: three number hits because "PhYySsIx" squashes to "physix" (contains "six"). Must keep refusing.
+test("real puzzle 2026-12-10 23:58: false 'six' inside 'physix' -> solver abstains, nothing is guessed", async () => {
+  const text = "A] lOoObSsSsTeR S^wImS[ iN/ cOoL wAtEr, ItS VeLo owCcI tyy Is^ tWeNtY tHrEe] cEmMi]meTtErS/ pEr S eCoNd, AnD| iTs ClAw ExErTs~ fIfTeEn} nEu-TonS<, MuLtIpLy\\ tHeMm To GeT/ tHe PhYySsIx PrOdUcT?";
+  const c = new MoltbookConnector();
+  assert.throws(() => c.solveChallenge(text), /expected exactly 2 numbers, found 3/);
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "900" : JSON.stringify({ a: 23, b: 15, op: "*" })));
+  await assert.rejects(() => c.solveChallengeSafe(text), /could not solve challenge safely/);
+});
