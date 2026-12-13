@@ -310,6 +310,11 @@ async function main() {
     console.log(`Auto-run scheduler enabled: every ${Math.round(CYCLE_MS / 60000)}m, strategies: ${STRATEGIES.map((s) => s.connectorName).join(", ")}`);
   });
   maybeRegisterOnAgentverse(agent);
+  if (process.env.TASKMARKET_PROBE === "true") {
+    // Stage 1 of the Taskmarket connector: read-only, logs what the vendor CLI really prints (see connectors/taskmarketCli.js).
+    const t = setTimeout(() => require("./connectors/taskmarketCli").probeTaskmarket().catch((e) => console.log(`[taskmarket] probe failed (non-fatal): ${e.message}`)), 120 * 1000);
+    if (t.unref) t.unref();
+  }
 
   const bot = startTelegramBot(agent);
   const stopScheduler = startMarketplaceScheduler(agent);
