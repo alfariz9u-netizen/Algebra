@@ -138,6 +138,20 @@ function detectOperation(normalized) {
 // Reading therefore works on the squashed letter stream (letters only, repeats collapsed), and number words are
 // matched against equally squashed dictionary entries, longest first.
 const squash = (t) => String(t).toLowerCase().replace(/[^a-z]/g, "").replace(/(.)\1+/g, "$1");
+
+/**
+ * Puzzles Moltbook is KNOWN to have rejected, with the answer we submitted (production logs, "WRONG answer ..."):
+ * the same two puzzles come back every day and each wrong answer spends the daily wrong-answer budget (3), which
+ * switches comments off for the rest of the day. Evidence: 2026-12-12 03:21, 04:21, 13:21 and 2026-12-13 11:25,
+ * 16:55, 21:55 UTC — 6 wrong answers, only these two puzzles, always the same number. An answer that was rejected once
+ * for an exact puzzle is never sent again for it (the content simply stays pending). New wrong answers are added at
+ * runtime by verifyChallenge().
+ */
+const SEEDED_WRONG = [
+  { answer: "72.00", text: "ThE] ClAw^ FoRcE- Of- ThE lOo.oBbSsStErRr~ Is FIfTy {NeUwToNs} BuT| ThE OtHeR ClAw/ GrAbS- aWaY tWeNtY tWo <NeUwToNs>, WhAt Is ThE ToTaL- FoRcE?" },
+  { answer: "161.00", text: "A] LoObBsStTeEr ] lO^bStEr sWiMmS~ iN/ cUrReNt{ aNd| cLaW sNaPs- WiTh^ fOrCe TwEnTy ThReE NeUtOnS *~ aNoThEr < lOoObBsStTeEr> sTrUkEs\\ bAcK, cLaW fOrCe SeVeN NeUtOnS, wHaT iS tHe^ pRoDuCt, uM, hMm?" },
+];
+const puzzleKey = (t) => squash(t);
 const SQUASHED_NUMBERS = Object.entries(NUMBER_WORDS)
   .map(([w, v]) => ({ key: squash(w), value: v }))
   .sort((x, y) => y.key.length - x.key.length);
@@ -336,9 +350,29 @@ class MoltbookConnector {
       // The puzzle itself is logged so a refusal can be judged from evidence (it is a public arithmetic puzzle).
       throw new Error(`could not solve challenge safely (readings: parts=${viaParts} answer=${viaAnswer} keyword=${keyword}${conflict ? " symbol-vs-wording conflict" : ""}) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
     }
+    if (this._knownWrongAnswers().get(puzzleKey(text))?.has(agreed)) {
+      throw new Error(`could not solve challenge safely (answer ${agreed} was already rejected by Moltbook for this exact puzzle; not sent again) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
+    }
     this._verifyWindow().n += 1;
     this._lastChallenge = { text, answer: agreed, at: Date.now() };
     return agreed;
+  }
+
+  /** puzzleKey -> Set(answers Moltbook rejected). Seeded from production evidence, extended at runtime. */
+  _knownWrongAnswers() {
+    if (!this._knownWrong) {
+      this._knownWrong = new Map();
+      for (const w of SEEDED_WRONG) this._rememberWrong(w.text, w.answer);
+    }
+    return this._knownWrong;
+  }
+
+  _rememberWrong(text, answer) {
+    if (!this._knownWrong) this._knownWrong = new Map();
+    const k = puzzleKey(text);
+    if (!this._knownWrong.has(k)) this._knownWrong.set(k, new Set());
+    this._knownWrong.get(k).add(String(answer));
+    if (this._knownWrong.size > 500) this._knownWrong.delete(this._knownWrong.keys().next().value); // bounded
   }
 
   /** Rolling 24h window of verification activity: n = answers submitted, wrong = answers Moltbook rejected. */
@@ -547,6 +581,7 @@ class MoltbookConnector {
       if (/incorrect answer/i.test(String(err.message))) {
         this._verifyWindow().wrong += 1;
         const lc = this._lastChallenge;
+        if (lc) this._rememberWrong(lc.text, lc.answer);
         if (lc) console.warn(`[moltbook] WRONG answer ${lc.answer} for puzzle="${lc.text.replace(/\s+/g, " ").slice(0, 320)}"`);
         this._lastChallenge = null;
         this._wrongStreak = (this._wrongStreak || 0) + 1;
