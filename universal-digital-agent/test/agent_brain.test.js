@@ -663,7 +663,13 @@ test("x402 bazaar self-check: logs Coinbase's verdict, needs a public https URL,
   const j = await validateBazaarListing({ env: { A2A_SERVER_PUBLIC_URL: "https://svc.example.com/" }, fetchImpl: ok, log });
   assert.strictEqual(j.valid, true);
   assert.deepStrictEqual(sent.body, { resource: "https://svc.example.com/x402/summarize-ar", method: "POST" });
-  assert.match(logs.pop(), /valid=true outcome=accepted bazaarExtension=present/);
+  assert.ok(logs.some((l) => /valid=true outcome=accepted bazaarExtension=present/.test(l)));
+  logs.length = 0;
+  const bad = async () => ({ status: 200, text: async () => JSON.stringify({ valid: false, simulation: { outcome: "rejected", reason: "x" }, preflight: [{ check: "ok_check", passed: true }, { check: "schema_complete", passed: false, severity: "required", detail: "missing output schema", expected: "object", actual: "undefined" }] }) });
+  await validateBazaarListing({ env: { A2A_SERVER_PUBLIC_URL: "https://svc.example.com" }, fetchImpl: bad, log });
+  assert.ok(logs.some((l) => /preflight FAILED \(required\) schema_complete: missing output schema expected="object"/.test(l)));
+  assert.ok(!logs.some((l) => /ok_check/.test(l)), "passing checks are not logged");
+  assert.ok(logs.some((l) => /bazaar simulation:/.test(l)));
   const boom = async () => { throw new Error("network down"); };
   assert.strictEqual(await validateBazaarListing({ env: { A2A_SERVER_PUBLIC_URL: "https://svc.example.com" }, fetchImpl: boom, log }), null);
   assert.match(logs.pop(), /failed \(non-fatal\)/);
