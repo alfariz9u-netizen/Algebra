@@ -104,8 +104,15 @@ async function validateBazaarListing({ env = process.env, fetchImpl = globalThis
     let j = null; try { j = JSON.parse(text); } catch { /* keep raw */ }
     if (!j) { log.log(`[x402] bazaar validate: HTTP ${res.status} ${text.slice(0, 200)}`); return null; }
     const outcome = j.simulation && j.simulation.outcome;
-    const pre = j.preflight ? JSON.stringify(j.preflight).slice(0, 600) : "n/a";
-    log.log(`[x402] bazaar validate: HTTP ${res.status} valid=${j.valid} outcome=${outcome} bazaarExtension=${j.bazaarExtension ? "present" : "missing"} preflight=${pre}`);
+    log.log(`[x402] bazaar validate: HTTP ${res.status} valid=${j.valid} outcome=${outcome} bazaarExtension=${j.bazaarExtension ? "present" : "missing"}`);
+    // Only what did NOT pass: the passing checks are noise and used to push the real reason past the log line limit.
+    const pre = Array.isArray(j.preflight) ? j.preflight : [];
+    for (const c of pre.filter((x) => x && x.passed === false)) {
+      log.log(`[x402] bazaar preflight FAILED (${c.severity || "?"}) ${c.check}: ${String(c.detail || "").slice(0, 200)}${c.expected !== undefined ? ` expected=${JSON.stringify(c.expected)}` : ""}${c.actual !== undefined ? ` actual=${JSON.stringify(c.actual)}` : ""}`);
+    }
+    if (j.simulation && j.simulation.outcome !== "accepted") log.log(`[x402] bazaar simulation: ${JSON.stringify(j.simulation).slice(0, 500)}`);
+    for (const k of ["error", "message", "reason", "rejectedReason"]) if (j[k]) log.log(`[x402] bazaar ${k}: ${String(typeof j[k] === "string" ? j[k] : JSON.stringify(j[k])).slice(0, 300)}`);
+    if (j.bazaarExtension) log.log(`[x402] bazaar extension served: ${JSON.stringify(j.bazaarExtension).slice(0, 700)}`);
     return j;
   } catch (err) {
     log.log(`[x402] bazaar validate failed (non-fatal): ${String((err && err.message) || err).slice(0, 160)}`);
