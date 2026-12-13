@@ -84,4 +84,33 @@ function attachX402(httpServer, handler) {
   });
 }
 
-module.exports = { createX402Handler, attachX402, ROUTE };
+/**
+ * One-shot, read-only self-check against Coinbase's public Bazaar validation endpoint (no API key needed).
+ * It only LOGS what Coinbase reports (valid / simulation outcome / preflight failures), so a listing problem shows up
+ * in the Render logs instead of silently never being cataloged. Never throws, never blocks startup, sends no secrets.
+ */
+async function validateBazaarListing({ env = process.env, fetchImpl = globalThis.fetch, log = console } = {}) {
+  const base = String(env.X402_PUBLIC_URL || env.A2A_SERVER_PUBLIC_URL || env.RENDER_EXTERNAL_URL || "").trim().replace(/\/$/, "");
+  if (!/^https:\/\//i.test(base)) { log.log("[x402] bazaar validate skipped: no public https URL (set A2A_SERVER_PUBLIC_URL)"); return null; }
+  const resource = `${base}${ROUTE}`;
+  try {
+    const res = await fetchImpl("https://api.cdp.coinbase.com/platform/v2/x402/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resource, method: "POST" }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text();
+    let j = null; try { j = JSON.parse(text); } catch { /* keep raw */ }
+    if (!j) { log.log(`[x402] bazaar validate: HTTP ${res.status} ${text.slice(0, 200)}`); return null; }
+    const outcome = j.simulation && j.simulation.outcome;
+    const pre = j.preflight ? JSON.stringify(j.preflight).slice(0, 600) : "n/a";
+    log.log(`[x402] bazaar validate: HTTP ${res.status} valid=${j.valid} outcome=${outcome} bazaarExtension=${j.bazaarExtension ? "present" : "missing"} preflight=${pre}`);
+    return j;
+  } catch (err) {
+    log.log(`[x402] bazaar validate failed (non-fatal): ${String((err && err.message) || err).slice(0, 160)}`);
+    return null;
+  }
+}
+
+module.exports = { createX402Handler, attachX402, validateBazaarListing, ROUTE };
