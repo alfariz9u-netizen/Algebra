@@ -143,3 +143,30 @@ test("real puzzle 2026-12-10 23:58: false 'six' inside 'physix' -> solver abstai
   c.setLlmReader(async (t, mode) => (mode === "answer" ? "900" : JSON.stringify({ a: 23, b: 15, op: "*" })));
   await assert.rejects(() => c.solveChallengeSafe(text), /could not solve challenge safely/);
 });
+
+// ---- production 2026-12-12/13: the same two puzzles were answered wrong 6 times (3 per day) ----
+const WRONG_A = "ThE] ClAw^ FoRcE- Of- ThE lOo.oBbSsStErRr~ Is FIfTy {NeUwToNs} BuT| ThE OtHeR ClAw/ GrAbS- aWaY tWeNtY tWo <NeUwToNs>, WhAt Is ThE ToTaL- FoRcE?";
+
+test("real puzzle 2026-12-13: an answer Moltbook already rejected for this exact puzzle is never sent again (seeded from logs)", async () => {
+  const c = new MoltbookConnector();
+  // both readings said 72 (50 + 22) and Moltbook rejected it three times
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "72" : JSON.stringify({ a: 50, b: 22, op: "+" })));
+  await assert.rejects(() => c.solveChallengeSafe(WRONG_A), /already rejected by Moltbook for this exact puzzle/);
+  assert.strictEqual(c._verifyWindow().n, 0, "no attempt is spent");
+  // the deterministic keyword solver also says 72 here (no cue for "grabs away"), so even a correct model reading (28)
+  // is refused: nothing is guessed. The fix for this puzzle is the memory above, not a new cue from a single example.
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "28" : JSON.stringify({ a: 50, b: 22, op: "-" })));
+  await assert.rejects(() => c.solveChallengeSafe(WRONG_A), /could not solve challenge safely/);
+});
+
+test("a NEW wrong answer is remembered for the rest of the run", async () => {
+  const c = new MoltbookConnector();
+  const puzzle = "Lo]bStEr^ ExErTs~ ThIrTy FiVe NooToNs {AnD} SwIm|MeReTs AdD EiGhT NeWtOnS -ToTaL FoRcE?";
+  c.setLlmReader(async (t, mode) => (mode === "answer" ? "43" : JSON.stringify({ a: 35, b: 8, op: "+" })));
+  assert.strictEqual(await c.solveChallengeSafe(puzzle), "43.00");
+  const realFetch = global.fetch;
+  process.env.MOLTBOOK_API_KEY = process.env.MOLTBOOK_API_KEY || "k";
+  global.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ message: "Incorrect answer" }) });
+  try { await assert.rejects(() => c.verifyChallenge("code", "43.00"), /Incorrect answer/); } finally { global.fetch = realFetch; }
+  await assert.rejects(() => c.solveChallengeSafe(puzzle), /already rejected/);
+});
