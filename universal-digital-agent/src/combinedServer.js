@@ -295,6 +295,10 @@ async function main() {
     if (x.handler) {
       attachX402(server, x.handler);
       console.log(`[x402] selling Arabic summaries at POST /x402/summarize-ar — ${x.info.price} on ${x.info.network}${x.info.production ? " (MAINNET)" : " (testnet)"}`);
+      if (x.info.production && process.env.X402_BAZAAR_SELFCHECK !== "false") {
+        const t = setTimeout(() => require("./x402Seller").validateBazaarListing().catch(() => {}), 90 * 1000);
+        if (t.unref) t.unref();
+      }
     } else {
       console.log(`[x402] disabled: ${x.reason}`);
     }
