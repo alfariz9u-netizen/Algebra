@@ -27,7 +27,8 @@
     "@x402/evm": "latest",
     "@x402/svm": "latest",
     "@x402/extensions": "latest",
-    "@x402/express": "latest"
+    "@x402/express": "latest",
+    "@lucid-agents/taskmarket": "latest"
   },
   "license": "UNLICENSED",
   "private": true
