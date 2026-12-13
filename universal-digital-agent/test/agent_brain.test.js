@@ -148,6 +148,10 @@ test("dead platform / missing dependency is a config problem (opens the circuit)
   assert.strictEqual(classifyError(new Error("agentsbazaar package not installed. Run: pip install agentsbazaar")).kind, "config");
   assert.strictEqual(classifyError(new Error("GET /jobs/123 failed: 404 not found")).kind, "listing_defect");
   assert.strictEqual(classifyError(new Error("401 unauthorized")).kind, "auth");
+  // real production error (moltJobs, 2026-12-09): a per-listing refusal, never a reason to re-draft or open the circuit
+  const forum = classifyError(new Error('MoltJobs POST /jobs/d9b2f0ae/bids failed: 409 {"code":"FORUM_REWARD_AUTOMATIC","message":"This funded forum reward is automatic. Publish your contribution instead of bidding;'));
+  assert.strictEqual(forum.kind, "listing_defect");
+  assert.strictEqual(forum.perListing, true);
 });
 
 // ---- MoltJobs: accepted -> delivered -> paid (income only with proof) ----
@@ -646,4 +650,21 @@ test("every operation the pipeline calls on agentMarket is registered in index.j
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/index.js"), "utf8");
   const block = src.slice(src.indexOf('agent.connectors.register("agentMarket"'), src.indexOf('const tokuAgency'));
   for (const op of ["discoverTasks", "getTask", "bidOnTask"]) assert.ok(block.includes(`"${op}"`), `${op} must be in the agentMarket capabilities list`);
+});
+
+test("x402 bazaar self-check: logs Coinbase's verdict, needs a public https URL, never throws", async () => {
+  const { validateBazaarListing } = require("../src/x402Seller");
+  const logs = [];
+  const log = { log: (m) => logs.push(m) };
+  assert.strictEqual(await validateBazaarListing({ env: {}, log }), null);
+  assert.match(logs.pop(), /skipped/);
+  let sent;
+  const ok = async (url, init) => { sent = { url, body: JSON.parse(init.body) }; return { status: 200, text: async () => JSON.stringify({ valid: true, simulation: { outcome: "accepted" }, bazaarExtension: { info: {} }, preflight: { failures: [] } }) }; };
+  const j = await validateBazaarListing({ env: { A2A_SERVER_PUBLIC_URL: "https://svc.example.com/" }, fetchImpl: ok, log });
+  assert.strictEqual(j.valid, true);
+  assert.deepStrictEqual(sent.body, { resource: "https://svc.example.com/x402/summarize-ar", method: "POST" });
+  assert.match(logs.pop(), /valid=true outcome=accepted bazaarExtension=present/);
+  const boom = async () => { throw new Error("network down"); };
+  assert.strictEqual(await validateBazaarListing({ env: { A2A_SERVER_PUBLIC_URL: "https://svc.example.com" }, fetchImpl: boom, log }), null);
+  assert.match(logs.pop(), /failed \(non-fatal\)/);
 });
