@@ -316,6 +316,15 @@ async function main() {
     if (t.unref) t.unref();
   }
 
+  if (process.env.COLONY_PROBE === "true") {
+    // Read-only look at The Colony's task marketplace (connectors/colonyMarketProbe.js). Nothing is posted or bid.
+    const t = setTimeout(() => require("./connectors/colonyMarketProbe").probeColonyMarket({ colony: agent.connectors.get("colony") }).catch((e) => console.log(`[colony-market] probe failed (non-fatal): ${e.message}`)), 150 * 1000);
+    if (t.unref) t.unref();
+  }
+
+  // Rare, fact-grounded Colony posts/comments (COLONY_PRESENCE=dry|on; off by default). See connectors/colonyPresence.js.
+  const stopColonyPresence = require("./connectors/colonyPresence").startColonyPresence({ agent, notify: require("./core/notifier").notifyOwner });
+
   const bot = startTelegramBot(agent);
   const stopScheduler = startMarketplaceScheduler(agent);
   const stopPaymentWatcher = startPaymentWatcher(agent);
@@ -326,6 +335,7 @@ async function main() {
     stopScheduler();
     stopPaymentWatcher();
     stopMaintenance();
+    stopColonyPresence();
     if (bot) bot.stop();
     // Give queued Supabase writes a moment to land before the process exits.
     const closeServer = () => server.close(() => process.exit(0));
