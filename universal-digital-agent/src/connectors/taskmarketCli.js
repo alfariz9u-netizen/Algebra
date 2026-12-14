@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Taskmarket (Daydreams) — STAGE 1: read-only diagnostic probe. No money, no wallet creation, no submissions.
+ * Taskmarket (Daydreams) — STAGE 1b: read-only diagnostic probe. No money, no wallet creation, no submissions.
  *
  * WHAT IS VERIFIED (from the vendor's own skill file + two independent write-ups, 2026-12):
  *   - First-party CLI on npm: `@lucid-agents/taskmarket` (binary `taskmarket`). Chain: Base (USDC), escrow on-chain.
@@ -28,13 +28,23 @@ const path = require("node:path");
 const MAX_OUTPUT = 100 * 1024;
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 
-/** The ONLY command lines this module will run. Anything else is refused. */
+/**
+ * The ONLY command lines this module will run. Stage 1b: everything is either `--help` (prints usage, changes nothing)
+ * or a plain read (`task list`, `capabilities`). Evidence from the first probe (2026-12-13 23:56 UTC): the CLI needs
+ * `--network <name>` (or TASKMARKET_NETWORK); its keystore lives at $HOME/.taskmarket/keystore.json; `wallet import`
+ * exists for an existing private key; errors come back as JSON `{"ok":false,"error":...}` on stderr.
+ */
 const READ_ONLY_COMMANDS = [
-  ["--help"],
-  ["task", "list", "--help"],
-  ["task", "list", "--status", "open"],
-  ["whoami"],
-  ["legal", "status"],
+  ["--network", "base", "task", "list", "--status", "open"],
+  ["--network", "base", "capabilities"],
+  ["start", "--help"],
+  ["init", "--help"],
+  ["wallet", "--help"],
+  ["wallet", "import", "--help"],
+  ["legal", "--help"],
+  ["task", "get", "--help"],
+  ["task", "claim", "--help"],
+  ["task", "submit", "--help"],
 ];
 const ALLOWED = new Set(READ_ONLY_COMMANDS.map((a) => a.join("\u0000")));
 
@@ -101,8 +111,10 @@ async function probeTaskmarket({ log = console, run = runCli, env = process.env 
   for (const args of READ_ONLY_COMMANDS) {
     const r = await run(args);
     results.push({ args, ...r });
-    const tasks = args[0] === "task" && args[1] === "list" && args[2] === "--status" ? parseTaskList(r.stdout) : undefined;
-    log.log(`[taskmarket] \`${args.join(" ")}\` -> exit=${r.code}${r.timedOut ? " TIMEOUT" : ""}${tasks !== undefined ? ` json_tasks=${tasks ? tasks.length : "not-json"}` : ""} stdout="${clip(r.stdout, 900)}" stderr="${clip(r.stderr, 400)}"`);
+    const isList = args.includes("list") && args.includes("--status");
+    const tasks = isList ? parseTaskList(r.stdout) : undefined;
+    const isHelp = args[args.length - 1] === "--help";
+    log.log(`[taskmarket] \`${args.join(" ")}\` -> exit=${r.code}${r.timedOut ? " TIMEOUT" : ""}${tasks !== undefined ? ` json_tasks=${tasks ? tasks.length : "not-json"}` : ""} stdout="${clip(r.stdout, isHelp ? 2600 : 1800)}" stderr="${clip(r.stderr, 500)}"`);
   }
   return results;
 }
