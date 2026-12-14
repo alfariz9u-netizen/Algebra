@@ -14,7 +14,7 @@ async function fetchWith(t, body) {
   return { out, warnings: warn.mock.calls.map((c) => c.arguments[0]) };
 }
 
-const task = { taskId: "t1", reward: 5 };
+const task = { taskId: "t1", reward: 5, jobSpecHash: "ab".repeat(32) }; // claimable tasks must carry a jobSpecHash (see isClaimable)
 
 for (const [name, body] of [
   ["bare array", [task]],
