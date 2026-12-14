@@ -25,7 +25,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const MAX_OUTPUT = 100 * 1024;
+const MAX_OUTPUT = 1_500_000; // the open-task list is big JSON; truncating it would make it unparseable
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 
 /**
@@ -36,14 +36,12 @@ const DEFAULT_TIMEOUT_MS = 60 * 1000;
  */
 const READ_ONLY_COMMANDS = [
   ["--network", "base", "task", "list", "--status", "open"],
-  ["--network", "base", "capabilities"],
-  ["start", "--help"],
+  ["--network", "base", "capabilities", "list"],
+  ["task", "list", "--help"],
+  ["task", "claim-code", "--help"],
+  ["wallet", "balance", "--help"],
   ["init", "--help"],
-  ["wallet", "--help"],
   ["wallet", "import", "--help"],
-  ["legal", "--help"],
-  ["task", "get", "--help"],
-  ["task", "claim", "--help"],
   ["task", "submit", "--help"],
 ];
 const ALLOWED = new Set(READ_ONLY_COMMANDS.map((a) => a.join("\u0000")));
@@ -90,13 +88,31 @@ function runCli(args, { bin = findBin(), home = homeDir(), timeoutMs = DEFAULT_T
   });
 }
 
-/** Tolerant list extraction for stage 2 (array, or an object holding one). Returns null when it is not JSON. */
+/**
+ * Task-list extraction. Real shape (observed 2026-12-14): `{"ok":true,"data":{"tasks":[...], ...}}`.
+ * Also accepts a bare array or a top-level `tasks`. Returns null when the text is not JSON or holds no list.
+ */
 function parseTaskList(stdout) {
   let j;
   try { j = JSON.parse(String(stdout).trim()); } catch { return null; }
   if (Array.isArray(j)) return j;
-  if (j && typeof j === "object") for (const k of ["tasks", "items", "data", "results"]) if (Array.isArray(j[k])) return j[k];
-  return null;
+  const pick = (o) => { if (o && typeof o === "object") for (const k of ["tasks", "items", "results"]) if (Array.isArray(o[k])) return o[k]; return null; };
+  return pick(j) || (j && pick(j.data)) || (j && Array.isArray(j.data) ? j.data : null);
+}
+
+/** Facts only (no guessing): reward in USDC (6 decimals, as the CLI prints raw units), mode, days left, stake, short text. */
+function summarizeTasks(tasks, now = Date.now()) {
+  const rows = tasks.map((t) => {
+    const usd = Number(t.reward) / 1e6;
+    const days = t.expiryTime ? (Date.parse(t.expiryTime) - now) / 86400000 : null;
+    return { ref: t.referenceCode || String(t.id || "").slice(0, 10), mode: t.mode || "?", usd: Number.isFinite(usd) ? usd : null, days: days === null ? null : Math.round(days * 10) / 10, stake: !!t.stakeRequired, pwd: !!t.hasAccessPassword, chain: t.chainName || "?", text: clip(t.description, 110) };
+  });
+  const byMode = {};
+  for (const r of rows) byMode[r.mode] = (byMode[r.mode] || 0) + 1;
+  const usds = rows.map((r) => r.usd).filter((x) => x !== null).sort((a, b) => a - b);
+  const sum = usds.reduce((a, b) => a + b, 0);
+  const median = usds.length ? usds[Math.floor(usds.length / 2)] : null;
+  return { count: rows.length, byMode, staked: rows.filter((r) => r.stake).length, passworded: rows.filter((r) => r.pwd).length, totalUsd: Math.round(sum * 100) / 100, medianUsd: median, maxUsd: usds.length ? usds[usds.length - 1] : null, rows };
 }
 
 const clip = (s, n) => String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -114,9 +130,17 @@ async function probeTaskmarket({ log = console, run = runCli, env = process.env 
     const isList = args.includes("list") && args.includes("--status");
     const tasks = isList ? parseTaskList(r.stdout) : undefined;
     const isHelp = args[args.length - 1] === "--help";
+    if (isList && tasks) {
+      const sm = summarizeTasks(tasks);
+      let top = {}; try { const j = JSON.parse(String(r.stdout).trim()); top = { dataKeys: j && j.data ? Object.keys(j.data) : [], taskKeys: Object.keys(tasks[0] || {}) }; } catch { /* summary below still logs */ }
+      log.log(`[taskmarket] open tasks on base: count=${sm.count} byMode=${JSON.stringify(sm.byMode)} staked=${sm.staked} passworded=${sm.passworded} totalUsd=${sm.totalUsd} medianUsd=${sm.medianUsd} maxUsd=${sm.maxUsd} dataKeys=${JSON.stringify(top.dataKeys)} taskKeys=${JSON.stringify(top.taskKeys)}`);
+      const byReward = [...sm.rows].sort((a, b) => (b.usd || 0) - (a.usd || 0)).slice(0, 25);
+      for (let i = 0; i < byReward.length; i += 5) log.log(`[taskmarket] top-rewards ${i + 1}-${i + 5}: ` + byReward.slice(i, i + 5).map((x) => `${x.ref} ${x.mode} $${x.usd} ${x.days}d${x.stake ? " STAKE" : ""}${x.pwd ? " PWD" : ""} "${x.text}"`).join(" | "));
+      continue;
+    }
     log.log(`[taskmarket] \`${args.join(" ")}\` -> exit=${r.code}${r.timedOut ? " TIMEOUT" : ""}${tasks !== undefined ? ` json_tasks=${tasks ? tasks.length : "not-json"}` : ""} stdout="${clip(r.stdout, isHelp ? 2600 : 1800)}" stderr="${clip(r.stderr, 500)}"`);
   }
   return results;
 }
 
-module.exports = { runCli, probeTaskmarket, parseTaskList, sandboxEnv, findBin, homeDir, READ_ONLY_COMMANDS };
+module.exports = { runCli, probeTaskmarket, parseTaskList, summarizeTasks, sandboxEnv, findBin, homeDir, READ_ONLY_COMMANDS };
