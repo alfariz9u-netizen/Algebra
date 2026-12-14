@@ -1,4 +1,5 @@
 "use strict";
+process.env.COLONY_AUTOPOST = "true"; // these tests exercise the opt-in Colony sharing path
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("node:http");
