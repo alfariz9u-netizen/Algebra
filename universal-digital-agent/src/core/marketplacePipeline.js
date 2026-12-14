@@ -111,6 +111,9 @@ class MarketplacePipeline {
   }
 
   async _shareLearning(connectorName, task, outcome) {
+    // Off unless COLONY_AUTOPOST=true. Evidence (2026-12-14, the account page on thecolony.cc): 50 posts of this
+    // metadata-only kind, 0 comments, karma -8 — the feed reads them as spam. Re-enable only with posts worth reading.
+    if (process.env.COLONY_AUTOPOST !== "true") return { shared: false, reason: "colony autopost disabled (set COLONY_AUTOPOST=true to enable)" };
     if (this.agent.connectors.status("colony") !== "CONNECTED") {
       return { shared: false, reason: "colony not connected" };
     }
