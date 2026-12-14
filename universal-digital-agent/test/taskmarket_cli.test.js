@@ -22,7 +22,7 @@ test("taskmarket: third-party CLI runs with a minimal env — none of this proce
   process.env.SUPABASE_SERVICE_KEY = "secret-1"; process.env.CDP_API_KEY_SECRET = "secret-2"; process.env.MOLTBOOK_API_KEY = "secret-3";
   try {
     const sp = fakeSpawn({ out: "ok" });
-    const r = await runCli(["whoami"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: sp });
+    const r = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: sp });
     assert.strictEqual(r.code, 0);
     const env = sp.calls[0].opts.env;
     assert.deepStrictEqual(Object.keys(env).sort(), ["CI", "HOME", "NODE_ENV", "PATH", "USERPROFILE", "XDG_CONFIG_HOME"]);
@@ -33,19 +33,23 @@ test("taskmarket: third-party CLI runs with a minimal env — none of this proce
 
 test("taskmarket: only allow-listed read-only commands can run (no init / withdraw / submit / claim / legal accept)", async () => {
   const sp = fakeSpawn();
-  for (const bad of [["init"], ["wallet", "withdraw", "--to", "0x1", "--amount", "1"], ["task", "submit", "1", "--file", "x"], ["task", "claim", "1"], ["legal", "accept"], ["whoami", "; rm -rf /"]]) {
+  for (const bad of [["init"], ["wallet", "withdraw", "--to", "0x1", "--amount", "1"], ["task", "submit", "1", "--file", "x"], ["task", "claim", "1"], ["legal", "accept"], ["whoami", "; rm -rf /"], ["--network", "base", "init"], ["wallet", "import"]]) {
     const r = await runCli(bad, { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: sp });
     assert.match(r.stderr, /refused/);
   }
   assert.strictEqual(sp.calls.length, 0, "nothing was spawned");
-  for (const a of READ_ONLY_COMMANDS) assert.ok(!["init", "wallet", "claim", "submit"].includes(a[0]) && !a.includes("submit") && !a.includes("claim"));
+  // every command that names a write-capable subcommand must be help-only
+  for (const a of READ_ONLY_COMMANDS) {
+    const writey = a.some((x) => ["init", "import", "withdraw", "claim", "submit", "accept", "create"].includes(x));
+    if (writey) assert.strictEqual(a[a.length - 1], "--help", `${a.join(" ")} must be help-only`);
+  }
 });
 
 test("taskmarket: missing CLI, timeout and process errors are reported, never thrown", async () => {
-  assert.match((await runCli(["whoami"], { bin: null })).stderr, /not installed/);
-  const hung = await runCli(["whoami"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: fakeSpawn({ hang: true }), timeoutMs: 20 });
+  assert.match((await runCli(["wallet", "--help"], { bin: null })).stderr, /not installed/);
+  const hung = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: fakeSpawn({ hang: true }), timeoutMs: 20 });
   assert.strictEqual(hung.timedOut, true);
-  const boom = await runCli(["whoami"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: () => { throw new Error("EACCES"); } });
+  const boom = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: () => { throw new Error("EACCES"); } });
   assert.match(boom.stderr, /spawn failed: EACCES/);
 });
 
@@ -65,11 +69,11 @@ test("taskmarket probe: off by default; when on, logs each command's real output
   if (!existed) { fs.mkdirSync(binDir, { recursive: true }); fs.writeFileSync(bin, "#!/bin/sh\n"); }
   try {
     const logs = [];
-    const run = async (args) => ({ code: 0, stdout: args[0] === "task" && args[2] === "--status" ? '[{"id":"a"},{"id":"b"}]' : "usage: taskmarket ...", stderr: "", timedOut: false });
+    const run = async (args) => ({ code: 0, stdout: args.includes("list") && args.includes("--status") ? '[{"id":"a"},{"id":"b"}]' : "usage: taskmarket ...", stderr: "", timedOut: false });
     const res = await probeTaskmarket({ env: { TASKMARKET_PROBE: "true" }, log: { log: (m) => logs.push(m) }, run });
     assert.strictEqual(res.length, READ_ONLY_COMMANDS.length);
     assert.ok(logs.some((l) => /task list --status open` -> exit=0 json_tasks=2/.test(l)));
-    assert.ok(logs.some((l) => /whoami` -> exit=0/.test(l)));
+    assert.ok(logs.some((l) => /wallet import --help` -> exit=0/.test(l)));
   } finally { if (!existed) { fs.rmSync(bin, { force: true }); try { fs.rmdirSync(binDir); fs.rmdirSync(path.join(process.cwd(), "node_modules")); } catch { /* not empty */ } } }
 });
 
