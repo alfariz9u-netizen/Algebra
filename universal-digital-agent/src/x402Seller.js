@@ -64,6 +64,10 @@ async function createX402Handler(agent, { env = process.env, deps = {} } = {}) {
   });
 
   const app = express();
+  // Render terminates TLS at its proxy, so the app itself only sees plain http. Without this, Express reports
+  // req.protocol = "http" and the x402 middleware advertises an http:// resource URL, which Coinbase's Bazaar rejects
+  // ("resource must start with 'https://'"). "trust proxy" makes req.protocol follow X-Forwarded-Proto.
+  if (typeof app.set === "function") app.set("trust proxy", true);
   app.use(express.json({ limit: "32kb" }));
   app.use(x402Express.paymentMiddlewareFromHTTPServer(server));
   app.get("/x402/info", (_req, res) => res.json({ service: "arabic-summary", route: `POST ${ROUTE}`, price, network, input: { text: "string, 40..6000 chars" } }));
@@ -82,6 +86,21 @@ function attachX402(httpServer, handler) {
     if (typeof req.url === "string" && req.url.startsWith("/x402/")) return handler(req, res);
     for (const l of original) l.call(httpServer, req, res);
   });
+}
+
+/** Unpaid probe of our own route: logs the resource URL we advertise in the 402 (its scheme is what Bazaar checks). */
+async function logAdvertisedResource({ resource, fetchImpl, log }) {
+  try {
+    const r = await fetchImpl(resource, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(15000) });
+    let pr = null;
+    const h = r && r.headers && typeof r.headers.get === "function" ? r.headers.get("payment-required") : null;
+    if (h) { try { pr = JSON.parse(Buffer.from(h, "base64").toString("utf8")); } catch { /* not base64 json */ } }
+    if (!pr && r && typeof r.text === "function") { try { pr = JSON.parse(await r.text()); } catch { /* not json */ } }
+    const url = pr && pr.resource && (pr.resource.url || pr.resource);
+    log.log(`[x402] advertised resource url in 402: ${url ? JSON.stringify(url).slice(0, 200) : "not found"} (HTTP ${r && r.status})`);
+  } catch (err) {
+    log.log(`[x402] resource probe failed (non-fatal): ${String((err && err.message) || err).slice(0, 120)}`);
+  }
 }
 
 /**
@@ -112,6 +131,7 @@ async function validateBazaarListing({ env = process.env, fetchImpl = globalThis
     }
     if (j.simulation && j.simulation.outcome !== "accepted") log.log(`[x402] bazaar simulation: ${JSON.stringify(j.simulation).slice(0, 500)}`);
     for (const k of ["error", "message", "reason", "rejectedReason"]) if (j[k]) log.log(`[x402] bazaar ${k}: ${String(typeof j[k] === "string" ? j[k] : JSON.stringify(j[k])).slice(0, 300)}`);
+    if (j.valid === false) await logAdvertisedResource({ resource, fetchImpl, log });
     if (j.bazaarExtension) log.log(`[x402] bazaar extension served: ${JSON.stringify(j.bazaarExtension).slice(0, 700)}`);
     return j;
   } catch (err) {
