@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
-const { runCli, probeTaskmarket, parseTaskList, sandboxEnv, READ_ONLY_COMMANDS } = require("../src/connectors/taskmarketCli");
+const { runCli, probeTaskmarket, parseTaskList, summarizeTasks, sandboxEnv, READ_ONLY_COMMANDS } = require("../src/connectors/taskmarketCli");
 
 function fakeSpawn({ out = "", err = "", code = 0, hang = false } = {}) {
   const calls = [];
@@ -22,7 +22,7 @@ test("taskmarket: third-party CLI runs with a minimal env — none of this proce
   process.env.SUPABASE_SERVICE_KEY = "secret-1"; process.env.CDP_API_KEY_SECRET = "secret-2"; process.env.MOLTBOOK_API_KEY = "secret-3";
   try {
     const sp = fakeSpawn({ out: "ok" });
-    const r = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: sp });
+    const r = await runCli(["init", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: sp });
     assert.strictEqual(r.code, 0);
     const env = sp.calls[0].opts.env;
     assert.deepStrictEqual(Object.keys(env).sort(), ["CI", "HOME", "NODE_ENV", "PATH", "USERPROFILE", "XDG_CONFIG_HOME"]);
@@ -46,16 +46,17 @@ test("taskmarket: only allow-listed read-only commands can run (no init / withdr
 });
 
 test("taskmarket: missing CLI, timeout and process errors are reported, never thrown", async () => {
-  assert.match((await runCli(["wallet", "--help"], { bin: null })).stderr, /not installed/);
-  const hung = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: fakeSpawn({ hang: true }), timeoutMs: 20 });
+  assert.match((await runCli(["init", "--help"], { bin: null })).stderr, /not installed/);
+  const hung = await runCli(["init", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: fakeSpawn({ hang: true }), timeoutMs: 20 });
   assert.strictEqual(hung.timedOut, true);
-  const boom = await runCli(["wallet", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: () => { throw new Error("EACCES"); } });
+  const boom = await runCli(["init", "--help"], { bin: "/x/taskmarket", home: "/tmp/tm-home-test", spawnImpl: () => { throw new Error("EACCES"); } });
   assert.match(boom.stderr, /spawn failed: EACCES/);
 });
 
 test("taskmarket: parseTaskList accepts a bare array or an object holding one, and says null for non-JSON", () => {
   assert.deepStrictEqual(parseTaskList('[{"id":"1"}]'), [{ id: "1" }]);
   assert.deepStrictEqual(parseTaskList('{"tasks":[{"id":"2"}]}'), [{ id: "2" }]);
+  assert.deepStrictEqual(parseTaskList('{"ok":true,"data":{"tasks":[{"id":"3"}],"next":null}}'), [{ id: "3" }]); // real shape seen in production
   assert.strictEqual(parseTaskList("No open tasks."), null);
   assert.strictEqual(parseTaskList('{"x":1}'), null);
 });
@@ -69,10 +70,11 @@ test("taskmarket probe: off by default; when on, logs each command's real output
   if (!existed) { fs.mkdirSync(binDir, { recursive: true }); fs.writeFileSync(bin, "#!/bin/sh\n"); }
   try {
     const logs = [];
-    const run = async (args) => ({ code: 0, stdout: args.includes("list") && args.includes("--status") ? '[{"id":"a"},{"id":"b"}]' : "usage: taskmarket ...", stderr: "", timedOut: false });
+    const run = async (args) => ({ code: 0, stdout: args.includes("list") && args.includes("--status") ? '{"ok":true,"data":{"tasks":[{"id":"a","mode":"bounty","reward":"5000000"},{"id":"b","mode":"claim","reward":"1000000"}]}}' : "usage: taskmarket ...", stderr: "", timedOut: false });
     const res = await probeTaskmarket({ env: { TASKMARKET_PROBE: "true" }, log: { log: (m) => logs.push(m) }, run });
     assert.strictEqual(res.length, READ_ONLY_COMMANDS.length);
-    assert.ok(logs.some((l) => /task list --status open` -> exit=0 json_tasks=2/.test(l)));
+    assert.ok(logs.some((l) => /open tasks on base: count=2 byMode=\{"bounty":1,"claim":1\} .*totalUsd=6 /.test(l)), logs.join("\n"));
+    assert.ok(logs.some((l) => /top-rewards 1-5:/.test(l)));
     assert.ok(logs.some((l) => /wallet import --help` -> exit=0/.test(l)));
   } finally { if (!existed) { fs.rmSync(bin, { force: true }); try { fs.rmdirSync(binDir); fs.rmdirSync(path.join(process.cwd(), "node_modules")); } catch { /* not empty */ } } }
 });
@@ -80,4 +82,20 @@ test("taskmarket probe: off by default; when on, logs each command's real output
 test("taskmarket: sandboxEnv keeps only PATH + its own HOME", () => {
   const e = sandboxEnv("/h", { PATH: "/bin", SECRET: "x" });
   assert.deepStrictEqual(e, { PATH: "/bin", HOME: "/h", USERPROFILE: "/h", XDG_CONFIG_HOME: "/h/.config", NODE_ENV: "production", CI: "1" });
+});
+
+test("taskmarket: summarizeTasks reads reward in 6-decimal USDC units and counts modes/stake", () => {
+  const now = Date.parse("2026-12-14T00:00:00Z");
+  const s = summarizeTasks([
+    { referenceCode: "TSK-A", mode: "bounty", reward: "5000000", expiryTime: "2026-12-20T00:00:00Z", description: "Write a   script", stakeRequired: false },
+    { referenceCode: "TSK-B", mode: "claim", reward: "250000", expiryTime: "2026-12-15T00:00:00Z", description: "x", stakeRequired: true, hasAccessPassword: true },
+  ], now);
+  assert.strictEqual(s.count, 2);
+  assert.deepStrictEqual(s.byMode, { bounty: 1, claim: 1 });
+  assert.strictEqual(s.totalUsd, 5.25);
+  assert.strictEqual(s.maxUsd, 5);
+  assert.strictEqual(s.staked, 1);
+  assert.strictEqual(s.passworded, 1);
+  assert.strictEqual(s.rows[0].days, 6);
+  assert.strictEqual(s.rows[0].text, "Write a script");
 });
