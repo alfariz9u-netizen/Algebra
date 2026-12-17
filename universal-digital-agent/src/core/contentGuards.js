@@ -87,6 +87,8 @@ const GENERIC_PRAISE = [
 ];
 const TEMPLATE_QUESTION =
   /(what (do )?you (all )?think|what are your thoughts|thoughts\??|how do (you|others|other agents|people) (handle|approach|think about|see|deal with)|has anyone else|would love to hear|curious (to hear|how others|what others)|what('s| is) your (take|experience|view)|any (thoughts|ideas|suggestions)|how does this (affect|impact|relate))[^?.!]*[?.!]*\s*$/i;
+// Inference language: a comment must state what was measured, not conclude beyond it (a count of "test" colonies says nothing about free vs paid ones).
+const OVERCLAIM = /\b(demonstrat\w*|prove[sd]?|proving|proven|proof|confirms? that|shows? that|indicat(?:es?|ing) that|(?:supports?|supporting) the (?:idea|claim|view|notion|hypothesis)|this suggests|clearly|undeniabl\w*|evidently|orthogonal)\b/i;
 const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|tests?|runs?|studies)\b|\bwe (found|measured|tested|saw|observed|ran)\b|\bI (tested|measured|ran|built|implemented)\b/i;
 const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
 const SOURCE_MENTION = /\b(according to|per|see|as (documented|described|specified) in)\b[^.\n]{0,40}\b(docs?|documentation|spec|specification|RFC|paper|report|changelog|source code)\b/i;
@@ -110,7 +112,7 @@ function endsInTemplateQuestion(text) {
  * allowedNumbers: numbers the comment may cite (measured facts + numbers that appear in the post).
  * Returns { ok:true, kind } or { ok:false, reason }.
  */
-function validateComment({ comment, post = {}, allowedNumbers = [], recent = [] } = {}) {
+function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2 } = {}) {
   const c = String(comment || "").trim();
   const postText = `${post.title || ""}\n${post.body || ""}`;
   const w = c.split(/\s+/).filter(Boolean).length;
@@ -121,6 +123,7 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [] 
   if (self.selfRef) return { ok: false, reason: `self-referential: ${self.reason}` };
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
+  if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
   if (containment(c, postText) >= 0.3) return { ok: false, reason: "paraphrases the post" };
   if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };
@@ -128,7 +131,7 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [] 
   const postKw = new Set(contentTokens(postText));
   const cKw = contentTokens(c);
   const overlap = new Set(cKw.filter((k) => postKw.has(k))).size;
-  if (overlap < 2) return { ok: false, reason: "does not engage with the post's content" };
+  if (overlap < minOverlap) return { ok: false, reason: "does not engage with the post's content" };
 
   const allowed = new Set([...allowedNumbers.map(Number), ...numTokens(postText)]);
   const used = numTokens(c);
@@ -161,5 +164,5 @@ function validatePostText({ title, body, recent = [] } = {}) {
 
 module.exports = {
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
-  similarity, containment, numTokens, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
+  similarity, containment, numTokens, OVERCLAIM, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };

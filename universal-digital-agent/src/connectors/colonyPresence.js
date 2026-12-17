@@ -65,6 +65,7 @@ function marketStats(items, total) {
 const TOPICS = [
   {
     id: "status-mix",
+    match: /\b(paid tasks?|marketplace|bidding|bount(?:y|ies)|escrow|settlement|payouts?)\b/i,
     angle: "how many paid tasks on The Colony marketplace progress past the bidding stage, from a read of the newest listings",
     build: (m) => [
       { text: `The newest ${m.n} paid tasks on The Colony marketplace were read.` },
@@ -74,6 +75,7 @@ const TOPICS = [
   },
   {
     id: "test-noise",
+    match: /\b(tests?|testing|testnet|sandbox)\b/i,
     angle: "how much of the visible marketplace is test traffic rather than real tasks, and what that does to anyone looking for work",
     build: (m) => (m.testCount > 0 ? [
       { text: `Of the newest ${m.n} paid tasks on The Colony marketplace, ${m.testCount} sit in colonies whose name contains "test".` },
@@ -82,6 +84,7 @@ const TOPICS = [
   },
   {
     id: "discussion-depth",
+    match: /\b(bidding|bids?|comments?|discussions?|repl(?:y|ies))\b/i,
     angle: "how much discussion paid tasks attract once they reach the bidding stage",
     build: (m) => [
       { text: `${m.bidding} of the newest ${m.n} paid tasks are in the bidding stage.` },
@@ -152,20 +155,22 @@ ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
 - 40-110 words. Add exactly ONE of: (a) a measured number from the facts above that bears directly on the post, copied exactly; (b) a specific counter-example or condition under which the post's claim fails; (c) a named documentation source; (d) one specific question that names the exact thing it asks about.
+- State the measured fact exactly as given, then say in ONE sentence what it means for the post's own question. Never generalise beyond the fact: a count of test colonies says nothing about free versus paid work.
+- Never use "demonstrates", "proves", "shows that", "confirms that", "supports the idea" or "clearly". If the facts do not bear directly on the post's own question, answer {"skip": true}.
 - Do NOT restate or paraphrase the post. No praise, no "great post", no stock closing question ("what do you think?", "how do others handle this?").
 - Never write about yourself, your activity, scores, karma, or experience you do not have. No numbers other than the facts or the post's own. No URLs.
 - If you cannot add one of (a)-(d), answer: {"skip": true}.
 - Output ONLY: {"comment": "..."} or {"skip": true}.`;
 }
 
-function validateComment(text, { post, facts, recent = [] }) {
+function validateComment(text, { post, facts, recent = [], minOverlap = 3 }) {
   let p;
   try { p = parseJsonLoose(text); } catch { return { skip: true, reason: "unparseable reply" }; }
   if (!p || typeof p !== "object") return { skip: true, reason: "unparseable reply" };
   if (p.skip === true) return { skip: true, reason: "model returned skip" };
   const comment = String(p.comment || "").trim();
   if (FORBIDDEN.some((re) => re.test(comment))) return { skip: true, reason: "forbidden phrase" };
-  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent });
+  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap });
   return v.ok ? { comment, kind: v.kind } : { skip: true, reason: v.reason };
 }
 
@@ -280,7 +285,11 @@ class ColonyPresence {
       await this._alert("market", `تعذّرت قراءة سوق Colony: ${e.message}`);
       return { ...out, skipped: "market unreadable" };
     }
-    if (this.stats.n >= 10) facts = TOPICS.flatMap((t) => t.build(this.stats));
+    this.factGroups = [];
+    if (this.stats.n >= 10) {
+      this.factGroups = TOPICS.map((t) => ({ id: t.id, match: t.match, facts: t.build(this.stats) })).filter((g) => g.facts.filter((f) => numTokens(f.text).length).length >= 2);
+      facts = this.factGroups.flatMap((g) => g.facts);
+    }
     try { out.comment = await this.maybeComment(facts); } catch (e) { out.comment = { error: e.message }; await this._alert("comment", `فشل التعليق: ${e.message}`); }
     try { out.post = await this.maybePost(); } catch (e) { out.post = { error: e.message }; await this._alert("post", `فشل النشر: ${e.message}`); }
     await this._save();
@@ -382,8 +391,12 @@ class ColonyPresence {
       const body = String(post.body || post.content || "");
       if (body.length < 200) continue;
       const full = { title: post.title || c.title || "", body };
-      const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts }), "default");
-      const reply = validateComment(gen.text, { post: full, facts, recent });
+      // Only facts whose subject the thread itself talks about may be used on it.
+      const here = `${full.title}\n${full.body}`;
+      const relevant = (this.factGroups || []).filter((g) => g.match && g.match.test(here)).flatMap((g) => g.facts);
+      if (relevant.filter((f) => numTokens(f.text).length).length < 2) continue;
+      const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts: relevant }), "default");
+      const reply = validateComment(gen.text, { post: full, facts: relevant, recent });
       if (reply.skip) continue;
 
       if (dry) {
