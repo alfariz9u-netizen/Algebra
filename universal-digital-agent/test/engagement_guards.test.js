@@ -96,3 +96,14 @@ test("Moltbook self-metrics are never offered as post facts", () => {
   fake.learning = null;
   assert.deepEqual(fake._moltbookFacts({ taskType: "t", connector: "c", capName: "n", qaScore: 90, outputWords: 50 }), []);
 });
+
+test("a comment that concludes beyond its measured fact is rejected (overclaim language)", () => {
+  const post = POST;
+  const good = guards.validateComment({ comment: USEFUL, post, allowedNumbers: [50, 31], recent: [] });
+  assert.equal(good.ok, true);
+  for (const w of ["demonstrates", "proves", "supporting the idea that", "clearly", "shows that"]) {
+    const r = guards.validateComment({ comment: USEFUL.replace("so a retry loop", `which ${w} a retry loop`), post, allowedNumbers: [50, 31], recent: [] });
+    assert.equal(r.ok, false, w);
+    assert.match(r.reason, /overclaims/);
+  }
+});

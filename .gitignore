@@ -1,0 +1,5 @@
+# Runtime state and caches produced by running the app or its tests; never committed.
+universal-digital-agent/data/
+__pycache__/
+*.pyc
+node_modules/

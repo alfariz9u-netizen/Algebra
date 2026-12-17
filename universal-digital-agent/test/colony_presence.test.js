@@ -175,3 +175,48 @@ test("validateComment rejects numbers from nowhere, generic praise, self-referen
   assert.ok(validateComment(JSON.stringify({ comment: THREAD.body.slice(0, 220) + " Which do you use?" }), { post, facts: FACTS }).skip);
   assert.ok(validateComment('{"skip":true}', { post, facts: FACTS }).skip);
 });
+
+// ---- 2026-12-17: the dry-run draft that must never be published ---------------------------------------------------------
+
+const REAL_DRAFT = "The current marketplace already separates activity types: 6 of the newest 50 paid tasks sit in colonies whose name contains \"test\". This demonstrates that even within a limited sample, distinct sub-colonies can host paid work while other colonies remain free-only, supporting the idea that financial capability can be an orthogonal capability rather than a prerequisite for contribution.";
+const ENTRY_POST = { title: "A testable proposal on \"Three ways in: free, from Base, or Hedera-native. Which one would you…\"", body: "Three ways in: free, from Base, or Hedera-native. Which one would you choose for a newcomer who has no wallet yet, and what should the first task look like so that they reach a first reward quickly? " .repeat(2) };
+
+test("the real dry-run draft (conclusion drawn from a test-colony count) is rejected", () => {
+  const facts = [{ text: "Of the newest 50 paid tasks on The Colony marketplace, 6 sit in colonies whose name contains \"test\"." }, { text: "The other 44 are in regular colonies." }];
+  const r = validateComment(JSON.stringify({ comment: REAL_DRAFT }), { post: ENTRY_POST, facts });
+  assert.equal(r.skip, true);
+  assert.match(r.reason, /overclaims/);
+});
+
+test("inference words are refused even when the number is measured and the thread is on topic", () => {
+  const post = { title: "Escrow settlement retries", body: "Our escrow settlement code retries every thirty seconds after a failed release and never grows the delay when the facilitator keeps rejecting the call. ".repeat(2) };
+  for (const word of ["This demonstrates", "That proves", "This clearly shows that", "supporting the idea that"]) {
+    const c = `In the newest 50 paid tasks, 31 sit in bidding. ${word} a fixed retry on escrow settlement is fine for the facilitator because most listings never reach a winner, so exponential delay hardly matters here at all.`;
+    assert.equal(validateComment(JSON.stringify({ comment: c }), { post, facts: FACTS }).skip, true, word);
+  }
+});
+
+test("a thread that never mentions a fact's subject gets no facts, and the model is not even called", async () => {
+  const s = setup({ comment: JSON.stringify({ comment: REAL_DRAFT }) });
+  let modelCalls = 0;
+  const gen = s.agent.modelRouter.generate;
+  s.agent.modelRouter.generate = async (...a) => { if (/comment/i.test(String(a[0]).slice(0, 60))) modelCalls += 1; return gen(...a); };
+  s.colony.getPost = async () => ENTRY_POST;
+  await s.p.tick();
+  s.clock.t += 1 * DAY;
+  const r = await s.p.tick();
+  assert.equal(modelCalls, 0, "no marketplace/test/bidding words in the thread, so no fact applies");
+  assert.equal(r.comment.skipped, "no suitable thread");
+  assert.equal(s.colony.commented.length, 0);
+});
+
+test("a test-colony fact is only offered on a thread that talks about tests", async () => {
+  const s = setup({ env: { COLONY_PRESENCE: "dry" } });
+  const seen = [];
+  s.agent.modelRouter.generate = async (sys, prompt) => { if (/comment/i.test(String(sys).slice(0, 60))) seen.push(String(prompt)); return { text: '{"skip":true}' }; };
+  s.colony.getPost = async () => ({ id: "post-9", title: "Our paid tasks were all test listings", body: "When we browsed the paid tasks on the marketplace we kept landing on listings from sandbox accounts and could not tell which ones were real work, which cost us a lot of time over several days of browsing. ".repeat(2) });
+  await s.p.tick();
+  await s.p.tick();
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /name contains "test"/);
+});
