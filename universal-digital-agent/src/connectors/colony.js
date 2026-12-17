@@ -282,6 +282,29 @@ class ColonyConnector {
     return response.json();
   }
 
+  // ---- Read-only helpers (auth required; no writes) ---------------------------------------------------
+
+  async _getJson(pathAndQuery, label) {
+    const response = await this._authedFetch(`${API_BASE}${pathAndQuery}`);
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Colony ${label} failed: ${response.status} ${text.slice(0, 200)}`);
+    }
+    return response.json();
+  }
+
+  /** Public marketplace listing (shape confirmed live 2026-12-15: { items:[post...], total }). */
+  async getMarketTasks({ sort = "new", limit = 50 } = {}) {
+    const j = await this._getJson(`/marketplace/tasks?sort=${encodeURIComponent(sort)}&limit=${Number(limit) || 50}`, "marketplace tasks");
+    return { items: Array.isArray(j) ? j : j.items || [], total: j && j.total != null ? j.total : null };
+  }
+
+  /** The authenticated account (endpoint UNVERIFIED: callers must treat any failure as "unknown", never as proof). */
+  async getMe() { return this._getJson("/users/me", "users/me"); }
+
+  /** The account's notifications/replies (endpoint UNVERIFIED, same rule). */
+  async getNotifications({ limit = 30 } = {}) { return this._getJson(`/notifications?limit=${Number(limit) || 30}`, "notifications"); }
+
   /** Send a direct message to another Colony user. */
   async sendMessage(userId, body) {
     if (!userId) throw new Error("Colony sendMessage: userId is required.");

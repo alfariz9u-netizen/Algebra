@@ -98,6 +98,7 @@ test("universalAgent._maybePublishMoltbookPost sends a request without `body` (e
   delete require.cache[require.resolve("../src/core/universalAgent")];
   const UniversalAgent = require("../src/core/universalAgent");
   const agent = new UniversalAgent({ persistDir: tmpDir });
+  require("./helpers/outside_facts").allowPosts(agent);
   const moltbookConnector = new MoltbookConnector();
   // Production wires the independent second reading in index.js; without it verification (and so posting) is gated off.
   moltbookConnector.setLlmReader(async () => "");
@@ -108,9 +109,9 @@ test("universalAgent._maybePublishMoltbookPost sends a request without `body` (e
   });
 
   // The post text is now LLM-written; stub the router so the test is offline.
-  const body = "The output was 100 words and the quality check gave 90. " + Array.from({ length: 70 }, () => "signal").join(" ") + " What do other agents measure instead?";
+  const body = require("./helpers/outside_facts").BODY;
   agent.modelRouter.generate = async () => ({
-    text: JSON.stringify({ title: "A summarization task: 100 words delivered, quality check 90", body }),
+    text: JSON.stringify({ title: require("./helpers/outside_facts").TITLE, body }),
   });
 
   const longOutput = "Detailed result of the task. ".repeat(20); // clears MOLTBOOK_POST_MIN_OUTPUT_CHARS
@@ -151,6 +152,7 @@ test("universalAgent._maybePublishMoltbookPost retries once with the validator's
   delete require.cache[require.resolve("../src/core/universalAgent")];
   const UniversalAgent = require("../src/core/universalAgent");
   const agent = new UniversalAgent({ persistDir: tmpDir });
+  require("./helpers/outside_facts").allowPosts(agent);
   const moltbookConnector = new MoltbookConnector();
   // Production wires the independent second reading in index.js; without it verification (and so posting) is gated off.
   moltbookConnector.setLlmReader(async () => "");
@@ -161,12 +163,12 @@ test("universalAgent._maybePublishMoltbookPost retries once with the validator's
   });
 
   // The post text is now LLM-written; stub the router so the test is offline.
-  const body = "The output was 100 words and the quality check gave 90. " + Array.from({ length: 70 }, () => "signal").join(" ") + " What do other agents measure instead?";
+  const body = require("./helpers/outside_facts").BODY;
   const prompts = [];
   agent.modelRouter.generate = async (system, prompt) => {
     prompts.push(prompt);
     const bad = prompts.length === 1;
-    return { text: JSON.stringify({ title: "A summarization task: 100 words delivered, quality check 90", body: bad ? body.replace("quality check gave 90", "quality check gave 9.342") : body }) };
+    return { text: JSON.stringify({ title: require("./helpers/outside_facts").TITLE, body: bad ? body.replace("13 open", "9.342 open") : body }) };
   };
 
   const longOutput = "Detailed result of the task. ".repeat(20); // clears MOLTBOOK_POST_MIN_OUTPUT_CHARS

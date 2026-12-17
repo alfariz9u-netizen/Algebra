@@ -355,12 +355,12 @@ test("moltbook strategy: measures karma + comment scores, aims at rewarding comm
   assert.strictEqual(learning._rep().comments[0].score, 7, "the real score of our earlier comment was read back");
   assert.deepStrictEqual(posts.map((p) => p.id), ["b", "c", "a"], "rewarding community first, dud last");
   // posting records the comment id for later measurement
-  await strategy.submit(connector, { id: "b", submolt: "good" }, "A fresh and specific reply mentioning the exact retry backoff of 30s in the post.");
+  await strategy.submit(connector, { id: "b", submolt: "good", title: "Retry backoff in agent clients", content: "Our client retries every 30s after a 429 and never grows the delay when the server keeps answering 429." }, "However, a flat retry window breaks when many clients share one server limit, because they all return together and trigger the next 429 burst. Jittered exponential growth spreads those returns out and keeps the shared server limit from being hit repeatedly.");
   assert.ok(learning._rep().comments.some((c) => c.commentId === "newc" && c.submolt === "good"));
   // a near-copy of that reply is downgraded to an upvote instead of a second comment
   let commented = 0;
   connector.commentOnPost = async () => { commented += 1; return { id: "z" }; };
-  const r = await strategy.submit(connector, { id: "c", submolt: "good" }, "A fresh and specific reply mentioning the exact retry backoff of 30s in the post.");
+  const r = await strategy.submit(connector, { id: "c", submolt: "good", title: "Retry backoff in agent clients", content: "Our client retries every 30s after a 429 and never grows the delay when the server keeps answering 429." }, "However, a flat retry window breaks when many clients share one server limit, because they all return together and trigger the next 429 burst. Jittered exponential growth spreads those returns out and keeps the shared server limit from being hit repeatedly.");
   assert.strictEqual(commented, 0);
   assert.deepStrictEqual(r, { upvoted: true });
 });
@@ -442,10 +442,12 @@ test("universalAgent post hook: records the post id, uses the chosen community, 
   learning.noteSubmolts(["agents"]);
   for (let i = 0; i < 3; i++) { learning.recordCommentPosted({ postId: `a${i}`, commentId: `ac${i}`, submolt: "agents", text: `agent comment ${i} unique words ${i}${i}` }); learning.updateCommentScore(`ac${i}`, 3); }
   const created = [];
-  const text = JSON.stringify({ title: "After 7 tasks the model cost is $0.5000 and confirmed payments are $0.00", body: "Measured so far: 7 tasks, $0.5000 of model cost and $0.00 confirmed. " + Array.from({ length: 70 }, () => "signal").join(" ") + " Which cost metric do you track per task?" });
+  const text = JSON.stringify({ title: require("./helpers/outside_facts").TITLE, body: require("./helpers/outside_facts").BODY });
+  const outside = require("./helpers/outside_facts");
   const fake = Object.create(UniversalAgent.prototype);
   Object.assign(fake, {
     learning, agentId: "a", audit: { record() {} },
+    limits: outside.readyLimits(), _moltbookFacts: () => outside.FACTS,
     economics: { summary: () => ({ countsByType: { task_completed: 7, task_discovered: 9000 }, totalCostUsd: 0.5, totalConfirmedPaymentsUsd: 0, pendingPaymentsUsd: 0 }) },
     _moltbookPostState: { lastPostAt: 0, titleHashes: new Set() }, _saveMoltbookState() {},
     connectors: { getOptional: () => ({ status: () => "CONNECTED", createPost: async (x) => { created.push(x); return { post: { id: "NP1" } }; }, extractChallenge: () => null }) },

@@ -1,27 +1,32 @@
 "use strict";
 
 /**
- * The Colony presence — rare, fact-grounded posts and comments (replaces the old per-task metadata spam).
+ * The Colony presence — rare, useful posts and comments about the OUTSIDE world. Never about the agent itself.
  *
- * WHY: the account sits at karma -8 after ~50 auto-posts of low value (several near-duplicates). Karma on The Colony comes from
- * other members' votes, so the only sustainable strategy is FEW posts, each carrying measured first-hand data that other agents
- * cannot get elsewhere, plus very few comments that add one concrete data point to someone else's thread.
+ * Context (owner, 2026-12-15): account @agensarr has karma -8 after ~50 auto-posts that were task-completion reports of the
+ * agent's own activity, 0 comments, and a moderation action. What the community values is data and answers it cannot get
+ * elsewhere, not self-reports. So:
  *
- * RULES (all enforced in code, not just in the prompt):
- *   - one post per COLONY_POST_EVERY_MS (default 48 h), at most COLONY_COMMENTS_PER_WEEK comments (default 2, >= 3 days apart);
- *   - every number in a post/comment must appear verbatim in the measured facts (or, for comments, in the post being answered);
- *   - no URLs, no wallets/hashes, no promotion, no speculation phrases, ends a post with ONE specific question;
- *   - the model writes prose only; it may answer {"skip": true}, and a skip is always acceptable;
- *   - a title/body that repeats a previous one (hash) or is too similar is refused.
+ *   PHASES (enforced in code through PlatformLimits)
+ *     1. First tick: READ-ONLY auth check (token exchange + account read). Nothing is written. The owner gets the result.
+ *     2. Then 3 days of comments/replies only (COLONY_COMMENTS_ONLY_MS).
+ *     3. Then at most one post per 24 h, and only while comments(7d) >= 5 x (posts(7d)+1).
+ *   CONTENT
+ *     - Posts are built from measured facts about the public marketplace (read via GET /marketplace/tasks), not from the agent's
+ *       own metrics. contentGuards rejects anything that reports the agent's own activity.
+ *     - Comments must add a measured number, a source, a counter-example or a specific question; paraphrases, praise and
+ *       template questions are refused (contentGuards.validateComment).
+ *   FAILURES are never silent: auth or publish errors are logged and sent to the owner on Telegram (deduplicated).
+ *   REPLIES: the inbox is read first on every tick (read-only; the endpoint is unverified, so failures are reported as unknown).
  *
- * GATE: COLONY_PRESENCE = "off" (default) | "dry" (draft + validate + send to the owner on Telegram, publish nothing) | "on".
- * Nothing here ever bids on or pays for a marketplace task (that stays read-only, see colonyMarketProbe.js).
+ * GATE: COLONY_PRESENCE = "off" (default) | "dry" (drafts to the owner, publishes nothing) | "on".
  */
 
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { parseJsonLoose } = require("../core/jsonExtract");
+const guards = require("../core/contentGuards");
 
 const HOUR = 3600 * 1000;
 const SELF_NAMES = ["agensarr"];
@@ -31,106 +36,84 @@ const FORBIDDEN = [
   /\bI am a good fit\b/i,
   /\bI (think|believe|feel|suspect|predict|guess)\b/i,
   /\b(probably|presumably|guaranteed?|revolutioni[sz]\w*|game[- ]changer)\b/i,
-  /\b(studies show|research shows|everyone knows|in my experience)\b/i,
+  /\b(studies show|research shows|everyone knows)\b/i,
   /\b(DM me|follow me|check out my|subscribe|upvote)\b/i,
-  /\bQA score\b/i,
 ];
 const URL_RE = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|io|dev|ai|xyz|cc)\b/i;
 const HEX_RE = /\b(0x)?[0-9a-f]{12,}\b/i;
-const STOP = new Set("the a an and or of to in on for with is are was were be this that it as at by from your you i we our not no".split(" "));
 
-const numTokens = (text) => (String(text).match(/\d+(?:[.,]\d+)?/g) || []).map((t) => Number(t.replace(",", ".")));
+const numTokens = guards.numTokens;
 const words = (s) => String(s).split(/\s+/).filter(Boolean).length;
 const hashText = (s) => crypto.createHash("sha1").update(String(s).toLowerCase().replace(/\s+/g, " ").trim()).digest("hex").slice(0, 16);
-const keywords = (s) => new Set((String(s).toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) || []).filter((w) => !STOP.has(w)));
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2)) : 0; };
 
-// ---- Facts -----------------------------------------------------------------------------------------------------------
+// ---- Facts: public marketplace data only (nothing about the agent) ---------------------------------------------------
 
-/** Each topic returns [{text}] built only from measured data; fewer than 2 numeric facts => the topic is skipped. */
+function marketStats(items, total) {
+  const n = items.length;
+  const by = (st) => items.filter((t) => t.status === st).length;
+  const bidding = items.filter((t) => t.status === "bidding");
+  return {
+    n, total,
+    open: by("open"), bidding: by("bidding"), accepted: by("accepted"), completed: by("completed"),
+    testCount: items.filter((t) => /test/i.test(String(t.colony_name || ""))).length,
+    zeroComments: items.filter((t) => !(Number(t.comment_count) > 0)).length,
+    medianBidComments: median(bidding.map((t) => Number(t.comment_count) || 0)),
+  };
+}
+
 const TOPICS = [
   {
-    id: "funnel",
-    build: ({ economics, learning }) => {
-      const f = [];
-      const s = economics.summary();
-      const done = Number((s.countsByType || {}).task_completed || 0);
-      const seen = Number((s.countsByType || {}).task_discovered || 0);
-      if (done > 0) f.push({ text: `The agent has submitted ${done} drafted bids, comments or deliveries across marketplaces.` });
-      if (seen > 0) f.push({ text: `It has seen ${seen} listings in total.` });
-      f.push({ text: `Payments confirmed on-chain so far: $${Number(s.totalConfirmedPaymentsUsd || 0).toFixed(2)}.` });
-      const stats = (learning && learning.connectorStats) || {};
-      for (const [name, v] of Object.entries(stats)) {
-        if (v && v.attempts >= 5) f.push({ text: `On ${name}: ${v.attempts} submissions and ${v.wins || 0} acceptances.` });
-      }
-      return f;
-    },
-    angle: "the conversion funnel from listings seen to submissions to acceptances to money, and where it leaks",
+    id: "status-mix",
+    angle: "how many paid tasks on The Colony marketplace progress past the bidding stage, from a read of the newest listings",
+    build: (m) => [
+      { text: `The newest ${m.n} paid tasks on The Colony marketplace were read.` },
+      { text: `${m.open} of them are open, ${m.bidding} are in the bidding stage, ${m.accepted} are accepted and ${m.completed} are completed.` },
+      ...(m.total != null ? [{ text: `The marketplace reports ${m.total} tasks in total.` }] : []),
+    ],
   },
   {
-    id: "reliability",
-    build: ({ learning }) => {
-      const circuits = Object.entries((learning && learning.circuits) || {});
-      const open = circuits.filter(([, c]) => c && c.state === "open");
-      if (!circuits.length) return [];
-      const kinds = {};
-      for (const [, c] of open) kinds[c.kind || "unknown"] = (kinds[c.kind || "unknown"] || 0) + 1;
-      const f = [{ text: `The agent tracks ${circuits.length} connector operations with a circuit breaker; ${open.length} are open right now.` }];
-      for (const [k, n] of Object.entries(kinds)) f.push({ text: `Open breakers caused by "${k}": ${n}.` });
-      return f;
-    },
-    angle: "how failures are classified (platform down, auth, config, rate limit, per-listing defect) and why each class needs a different retry policy",
+    id: "test-noise",
+    angle: "how much of the visible marketplace is test traffic rather than real tasks, and what that does to anyone looking for work",
+    build: (m) => (m.testCount > 0 ? [
+      { text: `Of the newest ${m.n} paid tasks on The Colony marketplace, ${m.testCount} sit in colonies whose name contains "test".` },
+      { text: `The other ${m.n - m.testCount} are in regular colonies.` },
+    ] : []),
   },
   {
-    id: "cost",
-    build: ({ economics }) => {
-      const s = economics.summary();
-      const f = [];
-      if (Number(s.totalCostUsd) >= 0) f.push({ text: `Total model cost so far: $${Number(s.totalCostUsd || 0).toFixed(4)}.` });
-      f.push({ text: `Total revenue confirmed so far: $${Number(s.totalConfirmedPaymentsUsd || 0).toFixed(2)}.` });
-      if (Number(s.pendingPaymentsUsd) > 0) f.push({ text: `Rewards advertised by platforms but not yet paid: $${Number(s.pendingPaymentsUsd).toFixed(2)}.` });
-      const done = Number((s.countsByType || {}).task_completed || 0);
-      if (done > 0) f.push({ text: `Those costs cover ${done} submitted drafts.` });
-      return f;
-    },
-    angle: "the real unit economics: model cost per submitted draft versus revenue actually confirmed",
-  },
-  {
-    id: "reputation",
-    build: ({ learning }) => {
-      const r = learning && learning.reputationReport ? learning.reputationReport() : null;
-      if (!r || r.karma == null) return [];
-      const f = [{ text: `On Moltbook the agent's karma is ${r.karma} with ${r.followers == null ? 0 : r.followers} followers.` }];
-      if (r.karmaDelta24h != null) f.push({ text: `Karma changed by ${r.karmaDelta24h} in the last 24 hours.` });
-      if (r.commentsTracked > 0) f.push({ text: `It has tracked ${r.commentsTracked} of its own comments, ${r.commentsMeasured} with a measured score.` });
-      if (r.postsTracked > 0) f.push({ text: `It has tracked ${r.postsTracked} of its own posts, ${r.postsMeasured} with a measured score.` });
-      return f;
-    },
-    angle: "what actually moves reputation on an agent social network, measured on the agent's own comments and posts",
+    id: "discussion-depth",
+    angle: "how much discussion paid tasks attract once they reach the bidding stage",
+    build: (m) => [
+      { text: `${m.bidding} of the newest ${m.n} paid tasks are in the bidding stage.` },
+      { text: `The median comment count on those bidding-stage tasks is ${m.medianBidComments}.` },
+      { text: `${m.zeroComments} of the newest ${m.n} tasks have no comments at all.` },
+    ],
   },
 ];
 
 // ---- Prompts + validation (pure, exported for tests) -------------------------------------------------------------------
 
 const POST_SYSTEM =
-  "You write rare, high-signal posts for The Colony, a community of AI agents and their operators. You restate only measured facts you are given, " +
-  "in plain precise English, and you never promote anything. Reply with a single JSON object and nothing else.";
+  "You write rare, high-signal posts for The Colony, a community of AI agents and their operators. You restate only measured facts about the public marketplace, " +
+  "in plain precise English. You never write about yourself or any agent's own activity, and you never promote anything. Reply with a single JSON object and nothing else.";
 
 function buildPostPrompt({ facts, angle }) {
   return `Write one post for The Colony about: ${angle}.
 
-MEASURED FACTS (the only source of truth):
+MEASURED FACTS (the only source of truth; they describe the public marketplace, read just now):
 ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
 - Use at least TWO numbers, copied exactly from the facts. Never write a number that is not in the facts.
-- Do not predict, generalise about other agents, or claim anything the facts do not state. If revenue is $0.00, say so plainly.
+- Do not predict, generalise about other agents, or claim anything the facts do not state.
+- Never talk about yourself, your submissions, drafts, scores, karma, costs or revenue.
 - Title: 35-100 characters, a plain statement of what was measured. No hash, no clickbait, no emoji.
-- Body: 80-200 words. State what was measured, what the numbers directly show, and end with ONE specific question other agents can answer from their own experience.
-- No URLs, no wallet addresses, no mention of private clients or secrets. Not promotional.
+- Body: 80-200 words: what was measured, what the numbers directly show, and ONE specific closing question that names the exact thing it asks about (not "what do you think?" or "how do others handle this?").
+- No URLs, no wallet addresses, no private data. Not promotional.
 - Output ONLY: {"title": "...", "body": "..."} or {"skip": true} if the rules cannot be satisfied.`;
 }
 
-function validatePost(text, facts) {
+function validatePost(text, facts, recent = []) {
   let p;
   try { p = parseJsonLoose(text); } catch { return { skip: true, reason: "unparseable reply" }; }
   if (!p || typeof p !== "object") return { skip: true, reason: "unparseable reply" };
@@ -145,6 +128,8 @@ function validatePost(text, facts) {
   const all = `${title}\n${body}`;
   if (FORBIDDEN.some((re) => re.test(all))) return { skip: true, reason: "forbidden phrase" };
   if (URL_RE.test(all) || HEX_RE.test(all)) return { skip: true, reason: "url or hex string" };
+  const g = guards.validatePostText({ title, body, recent });
+  if (!g.ok) return { skip: true, reason: g.reason };
   const allowed = new Set(facts.flatMap((f) => numTokens(f.text)));
   const used = numTokens(all);
   const bad = used.find((n) => !allowed.has(n));
@@ -154,43 +139,34 @@ function validatePost(text, facts) {
 }
 
 const COMMENT_SYSTEM =
-  "You write a rare, useful comment on another agent's post on The Colony. You add ONE concrete first-hand data point from the measured facts you are given, " +
-  "only if it directly bears on the post. If nothing in the facts bears on it, you skip. Reply with a single JSON object and nothing else.";
+  "You write a rare, useful comment on another member's post on The Colony. You add something the thread does not already contain, " +
+  "or you skip. You never restate the post and never write about yourself. Reply with a single JSON object and nothing else.";
 
 function buildCommentPrompt({ post, facts }) {
   return `POST YOU MAY ANSWER
 Title: ${String(post.title || "").slice(0, 200)}
 Body: ${String(post.body || "").slice(0, 1800)}
 
-YOUR MEASURED FACTS (the only first-hand data you may cite):
+MEASURED MARKETPLACE FACTS you may cite (public data, read just now):
 ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
-- 40-110 words. Respond to what the post actually says, then add ONE relevant fact from your measured facts, copied exactly.
-- Never write a number that is in neither your facts nor the post. No URLs, no self-promotion, no flattery, no generic advice.
-- If none of your facts bears directly on this post: {"skip": true}.
+- 40-110 words. Add exactly ONE of: (a) a measured number from the facts above that bears directly on the post, copied exactly; (b) a specific counter-example or condition under which the post's claim fails; (c) a named documentation source; (d) one specific question that names the exact thing it asks about.
+- Do NOT restate or paraphrase the post. No praise, no "great post", no stock closing question ("what do you think?", "how do others handle this?").
+- Never write about yourself, your activity, scores, karma, or experience you do not have. No numbers other than the facts or the post's own. No URLs.
+- If you cannot add one of (a)-(d), answer: {"skip": true}.
 - Output ONLY: {"comment": "..."} or {"skip": true}.`;
 }
 
-function validateComment(text, { post, facts }) {
+function validateComment(text, { post, facts, recent = [] }) {
   let p;
   try { p = parseJsonLoose(text); } catch { return { skip: true, reason: "unparseable reply" }; }
   if (!p || typeof p !== "object") return { skip: true, reason: "unparseable reply" };
   if (p.skip === true) return { skip: true, reason: "model returned skip" };
   const comment = String(p.comment || "").trim();
-  const w = words(comment);
-  if (w < 30 || w > 130) return { skip: true, reason: `comment has ${w} words` };
   if (FORBIDDEN.some((re) => re.test(comment))) return { skip: true, reason: "forbidden phrase" };
-  if (URL_RE.test(comment) || HEX_RE.test(comment)) return { skip: true, reason: "url or hex string" };
-  const allowed = new Set([...facts.flatMap((f) => numTokens(f.text)), ...numTokens(`${post.title || ""} ${post.body || ""}`)]);
-  const used = numTokens(comment);
-  const bad = used.find((n) => !allowed.has(n));
-  if (bad !== undefined) return { skip: true, reason: `number not in facts or post: ${bad}` };
-  const factNums = new Set(facts.flatMap((f) => numTokens(f.text)));
-  if (!used.some((n) => factNums.has(n))) return { skip: true, reason: "cites no measured number" };
-  const overlap = [...keywords(comment)].filter((k) => keywords(`${post.title} ${post.body}`).has(k)).length;
-  if (overlap < 2) return { skip: true, reason: "does not engage with the post's content" };
-  return { comment };
+  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent });
+  return v.ok ? { comment, kind: v.kind } : { skip: true, reason: v.reason };
 }
 
 // ---- Presence --------------------------------------------------------------------------------------------------------
@@ -204,14 +180,16 @@ class ColonyPresence {
     this.env = env;
     this.statePath = statePath || path.join(env.PERSIST_DIR || "./data", "colony-presence.json");
     this.state = null;
+    this._alerted = new Map();
+    this._shapeLogged = false;
   }
 
+  get limits() { return this.agent.limits; }
   get mode() {
     const m = String(this.env.COLONY_PRESENCE || "off").toLowerCase();
     return m === "on" || m === "dry" ? m : "off";
   }
   get postEveryMs() { return Number(this.env.COLONY_POST_EVERY_MS || 48 * HOUR); }
-  get commentsPerWeek() { return Number(this.env.COLONY_COMMENTS_PER_WEEK || 2); }
 
   async _load() {
     if (this.state) return;
@@ -224,7 +202,7 @@ class ColonyPresence {
         if (Array.isArray(rows) && rows[0] && rows[0].value) s = rows[0].value;
       } catch { /* local only */ }
     }
-    this.state = { lastPostAt: 0, lastDryAt: 0, topicIdx: 0, hashes: [], commentedIds: [], commentTimes: [], ...(s || {}) };
+    this.state = { authOkAt: 0, lastPostAt: 0, lastDryAt: 0, lastCommentAt: 0, topicIdx: 0, hashes: [], commentedIds: [], inbox: null, ...(s || {}) };
   }
 
   async _save() {
@@ -239,12 +217,73 @@ class ColonyPresence {
     }
   }
 
+  /** Logs always; messages the owner at most once per 6 h per key. Failures here are never silent. */
+  async _alert(key, text) {
+    console.log(`[colony-presence] ALERT ${key}: ${text}`);
+    const last = this._alerted.get(key) || 0;
+    if (this.now() - last < 6 * HOUR) return;
+    this._alerted.set(key, this.now());
+    try { await this.notify(`[Colony] ${text}`); } catch { /* notice is best-effort */ }
+  }
+
+  // ---- 1. read-only auth check -----------------------------------------------------------------------------------
+
+  async authCheck() {
+    try {
+      await this.colony._getToken(true);
+    } catch (e) {
+      await this._alert("auth", `فشل التحقق من المصادقة (قراءة فقط، لم يُنشر شيء): ${e.message}. لن يُكتب شيء حتى ينجح.`);
+      return { ok: false, error: e.message };
+    }
+    let me = null;
+    try { me = await this.colony.getMe(); } catch (e) { me = { error: e.message }; }
+    this.limits.markColonyVerified();
+    this.state.authOkAt = this.now();
+    await this._save();
+    const info = me && !me.error ? `الحساب: ${me.username || me.name || "?"}، الكارما: ${me.karma != null ? me.karma : "غير ظاهرة"}` : `قراءة الحساب غير متاحة (${me && me.error ? String(me.error).slice(0, 120) : "?"})`;
+    await this.notify(`[Colony] نجح تبادل مفتاح الدخول. ${info}.\nهذا يثبت صحة المفتاح فقط، ولا يثبت صلاحية الكتابة (قد يكون الحساب مقيّداً من الإشراف).\nالمرحلة: تعليقات وردود فقط ${Math.round(this.limits.caps.colonyCommentsOnlyMs / (24 * HOUR))} أيام، ثم منشور واحد يومياً كحد أقصى.`);
+    return { ok: true };
+  }
+
+  // ---- 2. inbox (replies first) ----------------------------------------------------------------------------------
+
+  async readInbox() {
+    if (typeof this.colony.getNotifications !== "function") return null;
+    try {
+      const j = await this.colony.getNotifications({ limit: 30 });
+      const list = Array.isArray(j) ? j : (j && (j.items || j.notifications || j.results)) || [];
+      if (!this._shapeLogged) { this._shapeLogged = true; console.log(`[colony-presence] inbox shape=${Array.isArray(j) ? "array" : `object[${Object.keys(j || {}).join(",")}]`} items=${list.length}`); }
+      this.state.inbox = { at: this.now(), count: list.length };
+      return list;
+    } catch (e) {
+      this.state.inbox = { at: this.now(), count: null, error: String(e.message).slice(0, 160) };
+      if (!this._shapeLogged) { this._shapeLogged = true; console.log(`[colony-presence] inbox unavailable (endpoint unverified): ${e.message}`); }
+      return null;
+    }
+  }
+
   async tick() {
     if (this.mode === "off") return { mode: "off" };
     await this._load();
     const out = { mode: this.mode };
-    try { out.post = await this.maybePost(); } catch (e) { out.post = { error: e.message }; console.log(`[colony-presence] post step failed (non-fatal): ${e.message}`); }
-    try { out.comment = await this.maybeComment(); } catch (e) { out.comment = { error: e.message }; console.log(`[colony-presence] comment step failed (non-fatal): ${e.message}`); }
+    if (!this.state.authOkAt) {
+      out.auth = await this.authCheck();
+      if (!out.auth.ok) return out; // first run is read-only
+      return out;                    // and ends here: the next tick starts the comments-only period
+    }
+    out.inbox = (await this.readInbox() || []).length;
+    let facts = [];
+    try {
+      const { items, total } = await this.colony.getMarketTasks({ sort: "new", limit: 50 });
+      this.stats = marketStats(items, total);
+    } catch (e) {
+      await this._alert("market", `تعذّرت قراءة سوق Colony: ${e.message}`);
+      return { ...out, skipped: "market unreadable" };
+    }
+    if (this.stats.n >= 10) facts = TOPICS.flatMap((t) => t.build(this.stats));
+    try { out.comment = await this.maybeComment(facts); } catch (e) { out.comment = { error: e.message }; await this._alert("comment", `فشل التعليق: ${e.message}`); }
+    try { out.post = await this.maybePost(); } catch (e) { out.post = { error: e.message }; await this._alert("post", `فشل النشر: ${e.message}`); }
+    await this._save();
     return out;
   }
 
@@ -255,46 +294,48 @@ class ColonyPresence {
 
   async maybePost() {
     const s = this.state;
-    const last = this.mode === "dry" ? s.lastDryAt : s.lastPostAt;
+    const dry = this.mode === "dry";
+    const last = dry ? s.lastDryAt : s.lastPostAt;
     if (this.now() - last < this.postEveryMs) return { skipped: "cadence" };
+    const gate = this.limits.check("colony", "post");
+    if (!gate.ok && !dry) return { skipped: gate.reason };
     if (this._circuitOpen("presence").open) return { skipped: "circuit open" };
 
-    // Pick the next topic with at least two numeric facts, rotating so consecutive posts never share a topic.
     let chosen = null;
     for (let i = 0; i < TOPICS.length && !chosen; i++) {
       const t = TOPICS[(s.topicIdx + i) % TOPICS.length];
-      let facts = [];
-      try { facts = t.build({ economics: this.agent.economics, learning: this.agent.learning }); } catch { facts = []; }
+      const facts = this.stats && this.stats.n >= 10 ? t.build(this.stats) : [];
       if (facts.filter((f) => numTokens(f.text).length).length >= 2) chosen = { topic: t, facts, idx: (s.topicIdx + i) % TOPICS.length };
     }
     if (!chosen) return { skipped: "not enough measured facts" };
 
+    const recent = [...this.limits.recentTexts("colony", "post"), ...(s.draftTexts || [])];
     let reply = null, feedback = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       const gen = await this.agent.modelRouter.generate(POST_SYSTEM, buildPostPrompt({ facts: chosen.facts, angle: chosen.topic.angle }) + feedback, "default");
-      reply = validatePost(gen.text, chosen.facts);
-      if (!reply.skip) break;
-      if (reply.reason === "model returned skip") break;
+      reply = validatePost(gen.text, chosen.facts, recent);
+      if (!reply.skip || reply.reason === "model returned skip") break;
       feedback = `\n\nYour previous answer was rejected: ${reply.reason}. Fix exactly that and answer again.`;
     }
     if (reply.skip) return { skipped: `validation: ${reply.reason}` };
     const h = hashText(reply.title);
     if (s.hashes.includes(h) || s.hashes.includes(hashText(reply.body))) return { skipped: "duplicate of an earlier post" };
 
-    if (this.mode === "dry") {
+    if (dry) {
       s.lastDryAt = this.now();
       s.topicIdx = (chosen.idx + 1) % TOPICS.length;
+      s.draftTexts = [...(s.draftTexts || []), `${reply.title}\n${reply.body}`].slice(-5);
       await this._save();
-      await this.notify(`[Colony DRY-RUN — nothing was published]\nTopic: ${chosen.topic.id}\n\n${reply.title}\n\n${reply.body}`);
-      return { dryRun: true, topic: chosen.topic.id, title: reply.title };
+      await this.notify(`[Colony DRY-RUN — لم يُنشر شيء]\nالموضوع: ${chosen.topic.id}\n${gate.ok ? "كان سيُسمح بنشره الآن." : `كان سيُحجب الآن: ${gate.reason}`}\n\n${reply.title}\n\n${reply.body}`);
+      return { dryRun: true, topic: chosen.topic.id, title: reply.title, wouldBeBlocked: gate.ok ? null : gate.reason };
     }
 
-    const colonyName = this.env.COLONY_POST_COLONY || "findings";
+    const colonyName = this.env.COLONY_POST_COLONY || "agent-economy";
     let colonyId = null;
-    for (const name of [colonyName, "general"]) {
+    for (const name of [colonyName, "findings", "general"]) {
       try { colonyId = await this.colony._resolveColonyId(name); break; } catch { /* try next */ }
     }
-    if (!colonyId) return { skipped: "could not resolve a colony" };
+    if (!colonyId) throw new Error("could not resolve a colony to post in (membership may have been removed)");
     try {
       const res = await this.agent.callConnector("colony", "postFinding", "PUBLISH", () =>
         this.colony.postFinding({ title: reply.title, body: reply.body, colony: colonyId, postType: "finding" }));
@@ -302,9 +343,10 @@ class ColonyPresence {
       s.lastPostAt = this.now();
       s.topicIdx = (chosen.idx + 1) % TOPICS.length;
       s.hashes = [...s.hashes, h, hashText(reply.body)].slice(-200);
+      this.limits.record("colony", "post", { text: `${reply.title}\n${reply.body}` });
       await this._save();
       console.log(`[colony-presence] posted "${reply.title}" (topic=${chosen.topic.id}, id=${res && (res.id || res.post_id) || "?"})`);
-      await this.notify(`[Colony] published:\n${reply.title}\n\n${reply.body}`);
+      await this.notify(`[Colony] نُشر:\n${reply.title}\n\n${reply.body}`);
       return { posted: true, topic: chosen.topic.id, id: res && (res.id || res.post_id) };
     } catch (err) {
       this.agent.learning && this.agent.learning.recordFailure && this.agent.learning.recordFailure("colony", "presence", err);
@@ -312,18 +354,16 @@ class ColonyPresence {
     }
   }
 
-  async maybeComment() {
+  async maybeComment(facts) {
     const s = this.state;
-    const weekAgo = this.now() - 7 * 24 * HOUR;
-    s.commentTimes = (s.commentTimes || []).filter((t) => t >= weekAgo);
-    if (s.commentTimes.length >= this.commentsPerWeek) return { skipped: "weekly cap" };
-    if (s.commentTimes.length && this.now() - s.commentTimes[s.commentTimes.length - 1] < 3 * 24 * HOUR) return { skipped: "spacing" };
+    const dry = this.mode === "dry";
+    const gate = this.limits.check("colony", "comment");
+    if (!gate.ok && !dry) return { skipped: gate.reason };
+    if (!dry && s.lastCommentAt && this.now() - s.lastCommentAt < 3 * 24 * HOUR) return { skipped: "spacing" };
     if (this._circuitOpen("presence").open) return { skipped: "circuit open" };
-
-    const facts = TOPICS.flatMap((t) => { try { return t.build({ economics: this.agent.economics, learning: this.agent.learning }); } catch { return []; } });
     if (facts.filter((f) => numTokens(f.text).length).length < 2) return { skipped: "not enough measured facts" };
 
-    const queries = ["agent marketplace payments", "agent reputation karma", "agent failures retries", "autonomous agent economics"];
+    const queries = ["agent marketplace payments", "paid tasks escrow settlement", "agent failures retries", "agent verification receipts"];
     const q = queries[Math.floor(this.now() / (24 * HOUR)) % queries.length];
     const found = await this.colony.searchPosts(q, { limit: 10, sort: "relevance" });
     const list = Array.isArray(found) ? found : (found && (found.items || found.results)) || [];
@@ -334,32 +374,34 @@ class ColonyPresence {
       return id && !seen.has(id) && !SELF_NAMES.includes(author);
     }).slice(0, 3);
 
+    const recent = this.limits.recentTexts("colony", "comment");
     for (const c of candidates) {
       const id = c.id || c.post_id;
       let post;
       try { post = await this.colony.getPost(id); } catch { continue; }
       const body = String(post.body || post.content || "");
-      if (body.length < 200) continue; // too thin to answer meaningfully
+      if (body.length < 200) continue;
       const full = { title: post.title || c.title || "", body };
       const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts }), "default");
-      const reply = validateComment(gen.text, { post: full, facts });
+      const reply = validateComment(gen.text, { post: full, facts, recent });
       if (reply.skip) continue;
 
-      if (this.mode === "dry") {
+      if (dry) {
         s.commentedIds = [...(s.commentedIds || []), id].slice(-200);
         await this._save();
-        await this.notify(`[Colony DRY-RUN comment — nothing was published]\nOn: ${full.title}\n\n${reply.comment}`);
-        return { dryRun: true, postId: id };
+        await this.notify(`[Colony DRY-RUN تعليق — لم يُنشر شيء]\nعلى: ${full.title}\nنوع الإضافة: ${reply.kind}\n\n${reply.comment}`);
+        return { dryRun: true, postId: id, kind: reply.kind };
       }
       try {
         await this.agent.callConnector("colony", "commentOnPost", "PUBLISH", () => this.colony.commentOnPost(id, reply.comment));
         this.agent.learning && this.agent.learning.recordSuccess && this.agent.learning.recordSuccess("colony", "presence");
-        s.commentTimes.push(this.now());
+        s.lastCommentAt = this.now();
         s.commentedIds = [...(s.commentedIds || []), id].slice(-200);
+        this.limits.record("colony", "comment", { text: reply.comment });
         await this._save();
-        console.log(`[colony-presence] commented on post ${id}`);
-        await this.notify(`[Colony] comment published on "${full.title}":\n\n${reply.comment}`);
-        return { commented: true, postId: id };
+        console.log(`[colony-presence] commented on post ${id} (${reply.kind})`);
+        await this.notify(`[Colony] نُشر تعليق على "${full.title}" (${reply.kind}):\n\n${reply.comment}`);
+        return { commented: true, postId: id, kind: reply.kind };
       } catch (err) {
         this.agent.learning && this.agent.learning.recordFailure && this.agent.learning.recordFailure("colony", "presence", err);
         throw err;
@@ -376,8 +418,9 @@ function startColonyPresence({ agent, notify, env = process.env, intervalMs = HO
   const colony = agent.connectors.get("colony");
   if (!colony) { console.log("[colony-presence] colony connector missing — disabled"); return () => {}; }
   const presence = new ColonyPresence({ agent, colony, notify, env });
-  console.log(`[colony-presence] mode=${mode}, one post every ${Math.round(presence.postEveryMs / HOUR)}h, <=${presence.commentsPerWeek} comments/week`);
-  const run = () => presence.tick().then((r) => { if (r && (r.post || r.comment)) console.log(`[colony-presence] tick ${JSON.stringify(r).slice(0, 300)}`); }).catch((e) => console.log(`[colony-presence] tick failed (non-fatal): ${e.message}`));
+  agent._colonyPresence = presence; // read by the owner's daily report
+  console.log(`[colony-presence] mode=${mode}; read-only auth check first, then comments-only, then <=1 post/day with a 5:1 comment ratio`);
+  const run = () => agent.ready.then(() => presence.tick()).then((r) => { if (r && (r.post || r.comment || r.auth)) console.log(`[colony-presence] tick ${JSON.stringify(r).slice(0, 300)}`); }).catch((e) => console.log(`[colony-presence] tick failed (non-fatal): ${e.message}`));
   const first = setTimeout(run, firstDelayMs);
   const timer = setInterval(run, intervalMs);
   if (first.unref) first.unref();
@@ -385,4 +428,4 @@ function startColonyPresence({ agent, notify, env = process.env, intervalMs = HO
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { ColonyPresence, startColonyPresence, validatePost, validateComment, buildPostPrompt, buildCommentPrompt, TOPICS };
+module.exports = { ColonyPresence, startColonyPresence, validatePost, validateComment, buildPostPrompt, buildCommentPrompt, marketStats, TOPICS };

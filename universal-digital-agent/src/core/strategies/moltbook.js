@@ -25,6 +25,7 @@
  */
 
 const crypto = require("node:crypto");
+const guards = require("../contentGuards");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -347,8 +348,10 @@ const moltbookStrategy = {
             "- Ban these openings (Moltbook treats them as hollow/spam):",
             '  "Great post!", "Thanks for sharing", "Interesting",',
             '  "Your observation highlights", "This is a common/known risk".',
-            "- Add ONE of: a concrete question, a technical addition, or a specific",
-            "  counter-example. Nothing generic.",
+            "- Add ONE of: a specific question that moves the thread, a technical addition, a source, or a specific",
+            "  counter-example. Nothing generic. Do NOT restate what the post says.",
+            "- Do not end with a stock question (\"What do you think?\", \"How do others handle this?\").",
+            "- Never report your own activity, metrics, drafts, scores or karma.",
             "- NEVER claim personal experience, studies, tests or implementations you did",
             '  not actually do ("in my own implementation...", "we found...", "in our',
             '  studies..."). You have no such history; invented experience is a lie.',
@@ -407,6 +410,10 @@ const moltbookStrategy = {
       if (_state.publishedTitleHashes.has(hash)) {
         return { skipped: true, reason: "duplicate post title hash" };
       }
+      const limits = moltbookStrategy.limits;
+      const pg = guards.validatePostText({ title: parsed.title, body: parsed.body, recent: limits ? limits.recentTexts("moltbook", "post") : [] });
+      if (!pg.ok) return { skipped: true, reason: `content guard: ${pg.reason}` };
+      if (limits) { const c = limits.check("moltbook", "post"); if (!c.ok) return { skipped: true, reason: c.reason }; }
 
       // FIX: connector.createPost() now expects `content`, not `body` —
       // see connectors/moltbook.js. `parsed.body` is still the field name
@@ -459,6 +466,22 @@ const moltbookStrategy = {
       return connector.upvotePost(postId);
     }
 
+    // Code-level quality + rate gate (owner, 2026-12-15). A comment that adds nothing, paraphrases the post, praises generically,
+    // ends in a template question, reports our own metrics, or exceeds the daily cap is NOT published; the post gets an upvote.
+    {
+      const limits = moltbookStrategy.limits;
+      const cap = limits ? limits.check("moltbook", "comment") : { ok: true };
+      const verdict = cap.ok
+        ? guards.validateComment({ comment: draftText, post: { title: raw.title || "", body: raw.content || "" }, allowedNumbers: [], recent: limits ? limits.recentTexts("moltbook", "comment") : [] })
+        : { ok: false, reason: cap.reason };
+      if (!verdict.ok) {
+        console.log(`[moltbook] comment not published (${verdict.reason}); upvote only`);
+        _state.upvotedPostIds.add(postId);
+        saveState(_state);
+        return connector.upvotePost(postId);
+      }
+    }
+
     // A comment whose verification cannot be answered safely (paused / capped / no second reading) stays hidden:
     // do not create it. Engage with an upvote instead (counted once, so it is never toggled off).
     if (typeof connector.verificationAvailable === "function") {
@@ -482,6 +505,7 @@ const moltbookStrategy = {
     _state.commentedPostIds.add(postId);
     _state.lastCommentAt = Date.now();
     saveState(_state);
+    if (moltbookStrategy.limits) moltbookStrategy.limits.record("moltbook", "comment", { text: draftText });
     if (learning && learning.recordCommentPosted) {
       learning.recordCommentPosted({ postId, commentId: commentIdOf(commentResponse), submolt: submoltOf(raw), text: draftText });
     }

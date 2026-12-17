@@ -324,6 +324,11 @@ async function main() {
 
   // Rare, fact-grounded Colony posts/comments (COLONY_PRESENCE=dry|on; off by default). See connectors/colonyPresence.js.
   const stopColonyPresence = require("./connectors/colonyPresence").startColonyPresence({ agent, notify: require("./core/notifier").notifyOwner });
+  // Private daily report to the owner (Telegram): everything the agent used to post about itself goes here instead.
+  const stopDailyReport = require("./core/dailyReport").startDailyReport({
+    agent, notify: require("./core/notifier").notifyOwner,
+    getColony: () => agent.connectors.getOptional("colony"), getPresence: () => agent._colonyPresence,
+  });
 
   const bot = startTelegramBot(agent);
   const stopScheduler = startMarketplaceScheduler(agent);
@@ -336,6 +341,7 @@ async function main() {
     stopPaymentWatcher();
     stopMaintenance();
     stopColonyPresence();
+    stopDailyReport();
     if (bot) bot.stop();
     // Give queued Supabase writes a moment to land before the process exits.
     const closeServer = () => server.close(() => process.exit(0));
