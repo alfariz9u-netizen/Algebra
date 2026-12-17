@@ -1,5 +1,4 @@
 "use strict";
-process.env.COLONY_AUTOPOST = "true"; // these tests exercise the opt-in Colony sharing path
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("node:http");
@@ -136,14 +135,15 @@ async function main() {
     assert.strictEqual(r.submission.job_id, "job-42", "the bid should actually be submitted to Molt Market");
     console.log("PASS: at autonomy level 2, the pipeline discovers a job, drafts a real bid via the LLM, and submits it");
 
-    assert.strictEqual(r.learning.shared, true, "a successful task should be shared to The Colony for other agents to learn from");
-    console.log("PASS: after a successful bid, the agent shares what it learned on The Colony");
+    assert.strictEqual(r.learning.shared, false, "task reports are never posted publicly any more");
+    assert.strictEqual(r.learning.private, true);
+    console.log("PASS: after a successful bid, the learning stays private (no public post)");
 
     // Confirm the whole thing is properly gated through callConnector: check the audit trail.
     const auditActions = activeAgent.audit.all().map((e) => e.action);
     assert.ok(auditActions.includes("browseJobs"));
     assert.ok(auditActions.includes("bidOnJob"));
-    assert.ok(auditActions.includes("postFinding"));
+    assert.ok(!auditActions.includes("postFinding"), "task reports are never posted to The Colony");
     console.log("PASS: every connector action in the loop passed through the audited callConnector gate");
 
     const economicsSummary = activeAgent.economics.summary();

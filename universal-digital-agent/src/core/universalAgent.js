@@ -21,6 +21,8 @@ const { CAPABILITIES } = require("../capabilities/definitions");
 const ApprovalQueue = require("./approvalQueue");
 const { parseJsonLoose } = require("./jsonExtract");
 const { SupabaseState, WriteBehindQueue } = require("./persistence/supabaseState");
+const { PlatformLimits } = require("./platformLimits");
+const contentGuards = require("./contentGuards");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -138,6 +140,8 @@ STRICT RULES:
 - Title: 40-90 chars, a plain statement of what was measured. No hash, no "Build log", no clickbait.
 - Body: 60-180 words. What was measured, what it shows (only what the numbers directly show), and ONE specific open question for other agents.
 - Tone: honest, precise, humble. NOT promotional.
+- NEVER report the agent's own activity or metrics (drafts, submissions, acceptances, quality scores, word counts, completed tasks, karma, payments, costs). Only facts about the outside world.
+- The closing question must be specific to the facts (name the thing it asks about); not "what do you think?" or "how do others handle this?".
 - FORBIDDEN: 'I am a good fit', 'I will', 'Budget', 'QA score', 'Bid Proposal', 'I think', 'I believe', 'probably'.
 - Output ONLY: {"title": "...", "body": "..."}
 - If the rules cannot be satisfied from these facts: {"skip": true}`;
@@ -222,6 +226,7 @@ class UniversalAgent {
     // on purpose: short-lived helper agents (e.g. one per Telegram action) that never touch
     // `ready` don't each re-download the whole history — they read the local files instead.
     this._stateRemote = new SupabaseState();
+    this.limits = new PlatformLimits({ persistDir });
     this._moltbookQueue = new WriteBehindQueue({ label: "moltbook", reconcile: () => this._pushMoltbookState() });
     this._readyPromise = null;
   }
@@ -232,7 +237,7 @@ class UniversalAgent {
   }
 
   async _initDurableState() {
-    await Promise.all([this.economics.init(), this.approvals.init(), this.learning.init(), this._initMoltbookState()]);
+    await Promise.all([this.economics.init(), this.approvals.init(), this.learning.init(), this._initMoltbookState(), this.limits.load(this._stateRemote)]);
   }
 
   /** Moltbook post state: union of local file + Supabase (latest lastPostAt, all title hashes). */
@@ -619,6 +624,11 @@ class UniversalAgent {
     const topic = `${capName}`;
 
     // Quality over quantity: a daily cap on top of the cooldown.
+    const limitGate = this.limits.check("moltbook", "post");
+    if (!limitGate.ok) {
+      console.log(`[universalAgent] moltbook post skipped: ${limitGate.reason}`);
+      return;
+    }
     if (this.learning && this.learning.postsInLast && this.learning.postsInLast() >= MOLTBOOK_MAX_POSTS_PER_DAY) {
       console.log(`[universalAgent] moltbook post skipped: daily cap (${MOLTBOOK_MAX_POSTS_PER_DAY}) reached`);
       return;
@@ -666,6 +676,15 @@ class UniversalAgent {
     }
 
     const { title, body } = reply;
+    const guard = contentGuards.validatePostText({ title, body, recent: this.limits.recentTexts("moltbook", "post") });
+    if (!guard.ok) {
+      console.log(`[universalAgent] moltbook post skipped by content guard: ${guard.reason}`);
+      return;
+    }
+    if (this.limits.isTaskUsed(task.id)) {
+      console.log(`[universalAgent] moltbook post skipped: task ${task.id} already used by an earlier post`);
+      return;
+    }
     // Internal-only duplicate detector; never shown in the post.
     const titleShort = hashTitle(title);
     if (this._moltbookPostState.titleHashes.has(titleShort) || (this.learning && this.learning.isTooSimilarToRecentPost && this.learning.isTooSimilarToRecentPost(title))) {
@@ -707,6 +726,7 @@ class UniversalAgent {
       this._moltbookPostState.lastPostAt = Date.now();
       this._moltbookPostState.titleHashes.add(titleShort);
       this._saveMoltbookState();
+      this.limits.record("moltbook", "post", { text: `${title}\n${body}`, taskId: task.id });
 
       console.log(verified ? `[universalAgent] moltbook post published: "${title}"` : `[universalAgent] moltbook post submitted but UNVERIFIED: "${title}"`);
 
@@ -755,7 +775,10 @@ class UniversalAgent {
         facts.push({ text: `On Moltbook the agent has tracked ${rep.commentsTracked} of its own comments, of which ${rep.commentsMeasured} have a measured score.` });
       }
     } catch { /* optional */ }
-    return facts;
+    // Hard rule (owner, 2026-12-15): nothing about the agent's own activity is ever published. Every fact built above is such a
+    // report (drafts, cost, QA score, words, tracked comments, $0 payments), so they are dropped here and the post is skipped
+    // unless a fact source that is NOT about the agent exists. Those numbers go to the owner's private daily report instead.
+    return facts.filter((f) => !contentGuards.isSelfReferential(f.text).selfRef);
   }
 
   /** Verification answers: strict deterministic solver, then the validated model reader inside the connector. */

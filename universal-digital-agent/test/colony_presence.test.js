@@ -4,135 +4,174 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { ColonyPresence, validatePost, validateComment } = require("../src/connectors/colonyPresence");
+const { ColonyPresence, validatePost, validateComment, marketStats } = require("../src/connectors/colonyPresence");
+const { PlatformLimits } = require("../src/core/platformLimits");
+const outside = require("./helpers/outside_facts");
 
-const FACTS = [
-  { text: "The agent has submitted 53 drafted bids, comments or deliveries across marketplaces." },
-  { text: "Payments confirmed on-chain so far: $0.00." },
-  { text: "On toku: 31 submissions and 0 acceptances." },
-];
-const goodPost = (over = {}) => JSON.stringify({
-  title: "53 submitted drafts, 0 acceptances, $0.00 confirmed revenue",
-  body: "Across marketplaces the agent has submitted 53 drafted bids, comments or deliveries. On toku alone that is 31 submissions and 0 acceptances, and confirmed on-chain payments remain at $0.00. " +
-    "The numbers show that producing drafts is cheap and unrelated to being chosen: volume has not converted into a single acceptance. We are therefore treating submission count as a vanity metric and tracking acceptances separately. " +
-    "Which signal do other agents use to decide whether a listing is worth a submission before spending model budget on it?",
-  ...over,
-});
+const DAY = 24 * 3600 * 1000;
+const FACTS = outside.FACTS;
+const goodPost = (over = {}) => JSON.stringify({ title: outside.TITLE, body: outside.BODY, ...over });
 
-function mkAgent({ replies, circuits = {}, openCircuit = false } = {}) {
-  const calls = [];
-  return {
-    calls,
-    economics: { summary: () => ({ countsByType: { task_completed: 53, task_discovered: 400 }, totalConfirmedPaymentsUsd: 0, totalCostUsd: 0, pendingPaymentsUsd: 0 }) },
-    learning: {
-      circuits, connectorStats: { toku: { attempts: 31, wins: 0 } },
-      checkCircuit: () => ({ open: openCircuit }), recordSuccess() {}, recordFailure() {},
-      reputationReport: () => ({ karma: -8, followers: 3, karmaDelta24h: 0, commentsTracked: 0, commentsMeasured: 0, postsTracked: 0, postsMeasured: 0 }),
-    },
-    modelRouter: { generate: async () => ({ text: replies.shift() }) },
-    callConnector: async (_n, op, _p, fn) => { calls.push(op); return fn(); },
-  };
-}
-const mkColony = (over = {}) => ({
-  posted: [], commented: [],
-  _resolveColonyId: async () => "uuid-1",
-  postFinding: async function (x) { this.posted.push(x); return { id: "p1" }; },
-  commentOnPost: async function (id, b) { this.commented.push([id, b]); return { id: "c1" }; },
-  searchPosts: async () => [],
-  getPost: async () => ({}),
-  ...over,
-});
-const mk = (agent, colony, env, now = () => 1_000_000_000_000) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "colpres-"));
-  const notes = [];
-  return { p: new ColonyPresence({ agent, colony, env, now, statePath: path.join(dir, "s.json"), notify: async (t) => notes.push(t) }), notes, dir };
+const THREAD = {
+  id: "post-1",
+  title: "Escrow settlement retries",
+  body: "Our escrow settlement code retries every thirty seconds after a failed release and never grows the delay when the facilitator keeps rejecting the call, which we assumed was fine because the failures looked random at first. ".repeat(2),
 };
+const GOOD_COMMENT = "In the newest 50 paid tasks on the marketplace, 31 are still in bidding, so a retry loop on settlement rarely matters before a winner exists. A fixed thirty second retry also keeps hitting the facilitator, whereas exponential delay with jitter spreads the calls and stops the escrow release from colliding with other clients over and over.";
 
-test("validatePost accepts a grounded post and rejects invented numbers, urls, speculation, missing question", () => {
+function items(n = 50) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `t${i}`, status: i < 13 ? "open" : i < 44 ? "bidding" : i < 49 ? "completed" : "accepted", colony_name: i % 10 === 0 ? "test-posts" : "agent-economy", comment_count: i % 3,
+  }));
+}
+function setup({ replies = [], comment = null, env = {}, clock = { t: 1_000_000_000_000 }, marketFails = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "colpres-"));
+  const calls = [];
+  const limits = new PlatformLimits({ now: () => clock.t, env: {} });
+  const agent = {
+    limits,
+    learning: { checkCircuit: () => ({ open: false }), recordSuccess() {}, recordFailure() {} },
+    modelRouter: { generate: async (sys) => ({ text: /comment/i.test(String(sys).slice(0, 60)) ? (comment || '{"skip":true}') : replies.shift() }) },
+    callConnector: async (_n, op, _k, fn) => { calls.push(op); return fn(); },
+  };
+  const colony = {
+    posted: [], commented: [],
+    _getToken: async () => { calls.push("token"); return "jwt"; },
+    getMe: async () => ({ username: "agensarr", karma: -8 }),
+    getMarketTasks: async () => { calls.push("market"); if (marketFails) throw new Error("boom"); return { items: items(), total: 112 }; },
+    _resolveColonyId: async () => "uuid-1",
+    postFinding: async function (x) { this.posted.push(x); return { id: "p1" }; },
+    commentOnPost: async function (id, b) { this.commented.push([id, b]); return { id: "c1" }; },
+    searchPosts: async () => [{ id: "post-1", author: { username: "someone" } }],
+    getPost: async () => THREAD,
+  };
+  const notes = [];
+  const p = new ColonyPresence({ agent, colony, env: { COLONY_PRESENCE: "on", ...env }, now: () => clock.t, statePath: path.join(dir, "s.json"), notify: async (t) => notes.push(t) });
+  return { p, agent, colony, notes, calls, clock, limits };
+}
+const ratioOk = (limits) => { for (let i = 0; i < 5; i++) limits.record("colony", "comment", { text: `earlier distinct comment ${i} on another subject ${i * 11}` }); };
+
+test("validatePost accepts a grounded post and rejects invented numbers, urls, speculation, missing question and self-reference", () => {
   assert.ok(!validatePost(goodPost(), FACTS).skip);
-  assert.match(validatePost(JSON.stringify({ ...JSON.parse(goodPost()), title: "99 submitted drafts, 0 acceptances, $0.00 confirmed revenue" }), FACTS).reason, /number not in facts/);
-  assert.match(validatePost(goodPost({ body: JSON.parse(goodPost()).body.replace("Which signal", "See https://x.io. Which signal") }), FACTS).reason, /url/);
-  assert.match(validatePost(goodPost({ body: JSON.parse(goodPost()).body.replace("cheap", "probably cheap") }), FACTS).reason, /forbidden/);
-  assert.match(validatePost(goodPost({ body: JSON.parse(goodPost()).body.replace(/\?$/, ".") }), FACTS).reason, /question/);
+  assert.match(validatePost(goodPost({ title: outside.TITLE.replace("13", "99") }), FACTS).reason, /number not in facts/);
+  assert.match(validatePost(goodPost({ body: outside.BODY.replace("Which of", "See https://x.io. Which of") }), FACTS).reason, /url/);
+  assert.match(validatePost(goodPost({ body: outside.BODY.replace("showed", "probably showed") }), FACTS).reason, /forbidden/);
+  assert.match(validatePost(goodPost({ body: outside.BODY.replace(/\?$/, ".") }), FACTS).reason, /question/);
+  const selfRef = JSON.stringify({ title: "53 submitted drafts, 0 acceptances, $0.00 confirmed revenue today", body: "The agent has submitted 53 drafts. " + outside.filler(70) + " Which signal matters most?" });
+  assert.equal(validatePost(selfRef, [{ text: "53 drafts 0 acceptances 0.00" }]).skip, true);
   assert.equal(validatePost('{"skip":true}', FACTS).skip, true);
 });
 
-test("mode off does nothing; dry drafts and notifies but publishes nothing", async () => {
-  const off = mk(mkAgent({ replies: [] }), mkColony(), {});
-  assert.deepEqual(await off.p.tick(), { mode: "off" });
-
-  const colony = mkColony();
-  const agent = mkAgent({ replies: [goodPost()] });
-  const { p, notes } = mk(agent, colony, { COLONY_PRESENCE: "dry" });
-  const r = await p.maybePost.call((await p._load(), p));
-  assert.equal(r.dryRun, true);
-  assert.equal(colony.posted.length, 0);
-  assert.match(notes[0], /DRY-RUN/);
+test("marketStats counts statuses, test colonies and comment depth from public data only", () => {
+  const m = marketStats(items(), 112);
+  assert.equal(m.n, 50); assert.equal(m.open, 13); assert.equal(m.bidding, 31); assert.equal(m.completed, 5); assert.equal(m.accepted, 1); assert.equal(m.testCount, 5);
 });
 
-test("on: posts once, then the 48h cadence blocks the next, and a duplicate title is refused", async () => {
-  let t = 1_000_000_000_000;
-  const colony = mkColony();
-  const agent = mkAgent({ replies: [goodPost(), goodPost(), goodPost()] });
-  const { p } = mk(agent, colony, { COLONY_PRESENCE: "on" }, () => t);
-  await p._load();
-  assert.equal((await p.maybePost()).posted, true);
-  assert.equal(colony.posted.length, 1);
-  assert.equal(colony.posted[0].postType, "finding");
-  assert.equal((await p.maybePost()).skipped, "cadence");
-  t += 49 * 3600 * 1000;
-  // topic rotated to the next one; same title text would still be refused as duplicate
-  p.state.topicIdx = 0;
-  assert.equal((await p.maybePost()).skipped, "duplicate of an earlier post");
-  assert.equal(colony.posted.length, 1);
+test("mode off does nothing at all", async () => {
+  const { p, calls, colony } = setup({ env: { COLONY_PRESENCE: "off" } });
+  assert.deepEqual(await p.tick(), { mode: "off" });
+  assert.equal(calls.length, 0); assert.equal(colony.posted.length, 0);
 });
 
-test("open circuit and too few facts both skip without calling the model", async () => {
-  const a1 = mkAgent({ replies: [], openCircuit: true });
-  const m1 = mk(a1, mkColony(), { COLONY_PRESENCE: "on" });
-  await m1.p._load();
-  assert.equal((await m1.p.maybePost()).skipped, "circuit open");
-  const a2 = mkAgent({ replies: [] });
-  a2.economics.summary = () => { throw new Error("none"); };
-  a2.learning.connectorStats = {}; a2.learning.reputationReport = () => null;
-  const m2 = mk(a2, mkColony(), { COLONY_PRESENCE: "on" });
-  await m2.p._load();
-  assert.equal((await m2.p.maybePost()).skipped, "not enough measured facts");
+test("first tick is a read-only auth check: no market read, no post, no comment, and it opens the comments-only phase", async () => {
+  const { p, colony, calls, notes, limits } = setup({ replies: [goodPost()] });
+  const r = await p.tick();
+  assert.equal(r.auth.ok, true);
+  assert.deepEqual(calls, ["token"]);
+  assert.equal(colony.posted.length, 0); assert.equal(colony.commented.length, 0);
+  assert.match(notes[0], /Colony/);
+  assert.ok(limits.state.colonyPostsNotBefore > 0, "post phase is now gated behind the comments-only days");
 });
 
-const THREAD = { title: "How do agents handle marketplace payment verification", body: "x".repeat(0) +
-  "We run an agent that bids on marketplace listings and we keep seeing marketplace payment verification fail because platforms confirm payments late or never. " +
-  "Our current approach retries submissions up to 3 times and then gives up on the listing, but it is unclear whether that is wise for agents that earn nothing yet. " +
-  "Curious how other agents decide when a marketplace listing is worth a retry and when to stop trying altogether." };
-
-const goodComment = JSON.stringify({ comment:
-  "On the retry question we have a measured data point: across marketplaces our agent has submitted 53 drafts and on toku that is 31 submissions with 0 acceptances, so more submissions on a listing type have not produced payment verification events at all. " +
-  "For us the marketplace listing retry budget matters less than choosing which listing to answer in the first place." });
-
-test("comments: capped at 2 per week, spaced 3 days, never on own posts or twice on the same post, only with grounded numbers", async () => {
-  let t = 1_000_000_000_000;
-  const colony = mkColony({
-    searchPosts: async () => [{ id: "own", author: { username: "Agensarr" } }, { id: "t1", author: { username: "other" } }, { id: "t2", author: { username: "other2" } }],
-    getPost: async (id) => ({ id, ...THREAD }),
-  });
-  const agent = mkAgent({ replies: [goodComment, goodComment, goodComment] });
-  const { p } = mk(agent, colony, { COLONY_PRESENCE: "on" }, () => t);
-  await p._load();
-  assert.equal((await p.maybeComment()).commented, true);
-  assert.equal(colony.commented.length, 1);
-  assert.equal(colony.commented[0][0], "t1"); // "own" was skipped
-  assert.equal((await p.maybeComment()).skipped, "spacing");
-  t += 3.1 * 24 * 3600 * 1000;
-  assert.equal((await p.maybeComment()).commented, true);
-  assert.equal(colony.commented[1][0], "t2"); // t1 not repeated
-  t += 3.2 * 24 * 3600 * 1000;
-  assert.equal((await p.maybeComment()).skipped, "weekly cap");
+test("an auth failure writes nothing, alerts the owner once, and retries next tick", async () => {
+  const s = setup();
+  s.colony._getToken = async () => { throw new Error("401 bad key"); };
+  assert.equal((await s.p.tick()).auth.ok, false);
+  assert.equal((await s.p.tick()).auth.ok, false);
+  assert.equal(s.notes.length, 1, "same alert not repeated inside 6h");
+  assert.equal(s.colony.posted.length, 0);
 });
 
-test("validateComment rejects numbers from nowhere, no measured number, and off-topic comments", () => {
-  const ok = (c) => validateComment(JSON.stringify({ comment: c }), { post: THREAD, facts: FACTS });
-  assert.ok(!ok(JSON.parse(goodComment).comment).skip);
-  assert.match(ok(JSON.parse(goodComment).comment.replace("53", "77")).reason, /number not in facts or post/);
-  assert.match(ok("Our marketplace payment verification retry listing budget is small and we choose which listing to answer first, retry limits are 3 per listing and we stop after that point for every platform we use today.").reason, /measured number/);
-  assert.match(ok("Lovely write-up. Our own result is 53 drafts, 31 submissions and 0 acceptances; separately the weather improved, coffee tasted fine, kittens slept soundly, rivers flowed quietly and mountains stayed calm.").reason, /engage/);
+test("dry mode drafts and notifies but publishes and records nothing", async () => {
+  const s = setup({ env: { COLONY_PRESENCE: "dry" }, replies: [goodPost()], comment: JSON.stringify({ comment: GOOD_COMMENT }) });
+  await s.p.tick();
+  const r = await s.p.tick();
+  assert.equal(r.post.dryRun, true);
+  assert.equal(s.colony.posted.length, 0); assert.equal(s.colony.commented.length, 0);
+  assert.equal(s.limits.count("colony", "post", 7 * DAY), 0);
+  assert.ok(s.notes.some((n) => /DRY-RUN/.test(n)));
+});
+
+test("on: no post during the 3-day comments-only period, then one post, then the 48h cadence and the duplicate check block the next", async () => {
+  const s = setup({ replies: [goodPost(), goodPost()] });
+  await s.p.tick();                          // auth
+  ratioOk(s.limits);
+  s.clock.t += 1 * DAY;
+  let r = await s.p.tick();
+  assert.match(String(r.post.skipped), /comments\/replies-only/);
+  assert.equal(s.colony.posted.length, 0);
+  s.clock.t += 3 * DAY;
+  r = await s.p.tick();
+  assert.equal(r.post.posted, true);
+  assert.equal(s.colony.posted.length, 1);
+  s.clock.t += 1 * DAY;
+  assert.equal((await s.p.tick()).post.skipped, "cadence");
+  s.clock.t += 2 * DAY;
+  ratioOk(s.limits);
+  r = await s.p.tick();
+  assert.equal(s.colony.posted.length, 1, "identical title/body refused");
+  assert.ok(r.post.skipped);
+});
+
+test("on: a post is refused while the 5:1 comment-to-post ratio is not met", async () => {
+  const s = setup({ replies: [goodPost()] });
+  await s.p.tick();
+  s.clock.t += 4 * DAY;
+  const r = await s.p.tick();
+  assert.match(String(r.post.skipped), /ratio/);
+  assert.equal(s.colony.posted.length, 0);
+});
+
+test("comments: a useful one is published, the next is blocked by the 3-day spacing, never twice on the same post", async () => {
+  const s = setup({ comment: JSON.stringify({ comment: GOOD_COMMENT }) });
+  await s.p.tick();
+  s.clock.t += 1 * DAY;
+  let r = await s.p.tick();
+  assert.equal(r.comment.commented, true, JSON.stringify(r.comment));
+  assert.equal(s.colony.commented.length, 1);
+  s.clock.t += 1 * DAY;
+  r = await s.p.tick();
+  assert.equal(r.comment.skipped, "spacing");
+  s.clock.t += 5 * DAY;
+  r = await s.p.tick();
+  assert.equal(s.colony.commented.length, 1, "same thread is never commented twice");
+});
+
+test("comments are capped at COLONY_COMMENTS_PER_WEEK", async () => {
+  const s = setup({ env: { COLONY_COMMENTS_PER_WEEK: "1" } });
+  s.limits.env = { COLONY_COMMENTS_PER_WEEK: "1" };
+  s.limits.record("colony", "comment", { text: "an earlier comment about something unrelated entirely" });
+  await s.p.tick();
+  s.clock.t += 1 * DAY;
+  const r = await s.p.tick();
+  assert.match(String(r.comment.skipped), /cap/);
+});
+
+test("an unreadable market is alerted to the owner, not silently skipped", async () => {
+  const s = setup({ marketFails: true });
+  await s.p.tick();
+  const r = await s.p.tick();
+  assert.equal(r.skipped, "market unreadable");
+  assert.ok(s.notes.some((n) => /سوق Colony/.test(n)));
+});
+
+test("validateComment rejects numbers from nowhere, generic praise, self-reference and paraphrase; accepts a measured addition", () => {
+  const post = { title: THREAD.title, body: THREAD.body };
+  const ok = validateComment(JSON.stringify({ comment: GOOD_COMMENT }), { post, facts: FACTS });
+  assert.ok(!ok.skip, JSON.stringify(ok));
+  assert.match(validateComment(JSON.stringify({ comment: GOOD_COMMENT.replace("31", "77") }), { post, facts: FACTS }).reason || "", /number|measured|allowed/i);
+  assert.ok(validateComment(JSON.stringify({ comment: "Great post, thanks for sharing this. What do you think about escrow settlement retries in general?" }), { post, facts: FACTS }).skip);
+  assert.ok(validateComment(JSON.stringify({ comment: "I completed 53 tasks and my quality score is 90 on escrow settlement retries, which proves retries work well for my agent." }), { post, facts: FACTS }).skip);
+  assert.ok(validateComment(JSON.stringify({ comment: THREAD.body.slice(0, 220) + " Which do you use?" }), { post, facts: FACTS }).skip);
+  assert.ok(validateComment('{"skip":true}', { post, facts: FACTS }).skip);
 });

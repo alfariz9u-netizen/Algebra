@@ -1,5 +1,4 @@
 "use strict";
-process.env.COLONY_AUTOPOST = "true"; // these tests exercise the opt-in Colony sharing path
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("node:http");
@@ -107,7 +106,8 @@ async function main() {
     assert.strictEqual(delivered.submission.status, "submitted");
     console.log("PASS: the deliverable is produced and actually submitted via deliverWork()");
 
-    assert.strictEqual(delivered.learning.shared, true);
+    assert.strictEqual(delivered.learning.shared, false);
+    assert.strictEqual(delivered.learning.private, true);
     console.log("PASS: learning is shared to The Colony after a successful delivery");
 
     const summary = agent.economics.summary();

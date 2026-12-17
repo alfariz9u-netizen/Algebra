@@ -49,14 +49,12 @@ test("real puzzles: the refusal message carries the puzzle so it can be audited"
   await assert.rejects(() => c.solveChallengeSafe(REAL[4].text), /puzzle="A\] lOoObBsStTeR\]/);
 });
 
-test("moltbook facts: 'completed' counts only task_completed, never discovered/rejected listings (was 10501)", () => {
+test("moltbook facts: the agent's own activity metrics are never offered for publishing (self-referential ban)", () => {
   const fake = Object.create(UniversalAgent.prototype);
   fake.economics = { summary: () => ({ countsByType: { task_discovered: 10000, task_rejected: 400, task_completed: 101 }, totalCostUsd: 0.1, totalConfirmedPaymentsUsd: 0, pendingPaymentsUsd: 0 }) };
   fake.learning = null;
-  const facts = fake._moltbookFacts({ taskType: "t", connector: "c", capName: "n", qaScore: 90, outputWords: 50 }).map((f) => f.text).join(" | ");
-  assert.match(facts, /submitted 101 drafted responses/);
-  assert.doesNotMatch(facts, /10501|10000|10,?501/);
-  assert.doesNotMatch(facts, /completed \d+ tasks/, "no claim of completed work that was only submitted");
+  const facts = fake._moltbookFacts({ taskType: "t", connector: "c", capName: "n", qaScore: 90, outputWords: 50 });
+  assert.deepStrictEqual(facts, [], "every available fact is about the agent itself, so nothing is publishable");
 });
 
 test("agentMarket: pages past the oldest 20 when the API supports offset", async () => {

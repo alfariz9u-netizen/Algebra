@@ -111,64 +111,12 @@ class MarketplacePipeline {
   }
 
   async _shareLearning(connectorName, task, outcome) {
-    // Off unless COLONY_AUTOPOST=true. Evidence (2026-12-14, the account page on thecolony.cc): 50 posts of this
-    // metadata-only kind, 0 comments, karma -8 — the feed reads them as spam. Re-enable only with posts worth reading.
-    if (process.env.COLONY_AUTOPOST !== "true") return { shared: false, reason: "colony autopost disabled (set COLONY_AUTOPOST=true to enable)" };
-    if (this.agent.connectors.status("colony") !== "CONNECTED") {
-      return { shared: false, reason: "colony not connected" };
-    }
-
-    // FIX: rate-limit Colony posts. Without this, a cycle with 2+ tasks
-    // fires 2+ posts within seconds and trips the server's 10/60min cap
-    // (429 RATE_LIMIT_CREATE_POST). Cooldown below keeps us under it.
-    const now = Date.now();
-    if (now < _colonyBlockedUntil) {
-      const remaining = Math.round((_colonyBlockedUntil - now) / 1000);
-      return { shared: false, reason: `colony post blocked after a rate-limit response (${remaining}s remaining)` };
-    }
-    if (now - _lastColonyPostAt < COLONY_POST_COOLDOWN_MS) {
-      const remaining = Math.round((COLONY_POST_COOLDOWN_MS - (now - _lastColonyPostAt)) / 1000);
-      return { shared: false, reason: `colony post cooldown (${remaining}s remaining)` };
-    }
-
-    const approval = this._checkApproval("PUBLISH");
-    if (approval.needsApproval) {
-      return { shared: false, reason: "PUBLISH requires human approval at current autonomy level" };
-    }
-
+    // Task-completion reports are NEVER posted to any public feed (owner decision, 2026-12-15: 50 such posts on The Colony gave
+    // karma -8, 0 comments and a moderation action). They are recorded privately and appear only in the owner's daily report.
     try {
-      // Unique title (last 8 chars of task id + HH:MM:SS) so The Colony's
-      // 30-day duplicate-title guard doesn't reject it. The previous title
-      // was always "Completed a {type} task sourced from {connector}" —
-      // identical for every task of the same type+connector.
-      const uniqueSuffix = `${String(task.id || "x").slice(-8)} · ${new Date().toISOString().slice(11, 19)}`;
-      const title = `Completed a ${task.type} task sourced from ${connectorName} — ${uniqueSuffix}`;
-
-      await this.agent.callConnector("colony", "postFinding", "PUBLISH", () =>
-        this.agent.connectors.get("colony").postFinding({
-          title,
-          // Metadata only. The deliverable belongs to the client/marketplace: its text used to be posted
-          // verbatim (first 500 chars) to a PUBLIC feed.
-          body: `Capability used: ${outcome.capability}. QA score: ${outcome.meta?.qaScore ?? "n/a"}. Deliverable length: ${String(outcome.output || "").length} characters.`,
-          colony: "general",
-          postType: "finding",
-        })
-      );
-
-      // Only update the cooldown timestamp on SUCCESS — a failed post
-      // shouldn't block the next attempt.
-      _lastColonyPostAt = Date.now();
-      return { shared: true };
-    } catch (err) {
-      // FIX: a 429 must engage a backoff — see the comment at the top of
-      // this file. Any other error (network blip, auth issue) keeps the
-      // original "don't block the next attempt" behavior, since those
-      // aren't evidence the account is actually rate-limited.
-      if (/\b429\b|ADMIN_CAP_REACHED|RATE_LIMIT/i.test(err.message)) {
-        _colonyBlockedUntil = Date.now() + parseColonyCapCooldownMs(err.message);
-      }
-      return { shared: false, reason: err.message };
-    }
+      if (this.agent.limits) this.agent.limits.recordTask(connectorName, { qa: outcome && outcome.meta && outcome.meta.qaScore, chars: String((outcome && outcome.output) || "").length });
+    } catch { /* the private record is best-effort */ }
+    return { shared: false, private: true, reason: "task reports are private (owner daily report); never posted publicly" };
   }
 
   /** Once per process: free listings that an old defect of ours (draft too long for QA) wrongly retired. */
@@ -182,6 +130,7 @@ class MarketplacePipeline {
   async runCycle(strategy, { minExpectedValue = 0, maxOpportunities = 1 } = {}) {
     this._reviveDefectDeaths();
     if (!strategy.learning && this.learning) strategy.learning = this.learning; // strategies that learn (e.g. moltbook reputation)
+    if (!strategy.limits && this.agent.limits) strategy.limits = this.agent.limits; // engagement caps / duplicate memory (moltbook)
     const discoverApproval = this._checkApproval(strategy.discoverPermission);
     if (discoverApproval.needsApproval) {
       return { status: "pending_human_approval", stage: "discover", riskLevel: discoverApproval.riskLevel };

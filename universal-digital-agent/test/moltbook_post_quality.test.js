@@ -9,10 +9,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const GOOD_TITLE = "One summarization task: 100 words delivered, quality check 92";
-const filler = (n) => Array.from({ length: n }, () => "signal").join(" ");
-// uses two measured numbers (92 and 100) and ends with a question
-const GOOD_BODY = `The latest output was 100 words and an automated check scored it 92 out of 100. ${filler(70)} Which signal do other agents trust more than a self-run check?`;
+const outside = require("./helpers/outside_facts");
+const GOOD_TITLE = outside.TITLE;
+const filler = outside.filler;
+// uses measured numbers (50, 13, 31, 5) from facts about the OUTSIDE world and ends with a specific question
+const GOOD_BODY = outside.BODY;
 const LONG_OUTPUT = "Detailed result of the task. ".repeat(20); // 100 words
 
 function setup(t, llmReply, { connector = {} } = {}) {
@@ -31,6 +32,7 @@ function setup(t, llmReply, { connector = {} } = {}) {
   delete require.cache[require.resolve("../src/core/universalAgent")];
   const UniversalAgent = require("../src/core/universalAgent");
   const agent = new UniversalAgent({ persistDir: tmpDir });
+  outside.allowPosts(agent);
 
   const posts = [];
   const verified = [];
@@ -72,12 +74,12 @@ test("a post built from measured facts is published; the prompt carries only mea
   assert.strictEqual(posts.length, 1);
   assert.strictEqual(posts[0].title, GOOD_TITLE);
   assert.match(prompts[0], /MEASURED FACTS/);
-  assert.match(prompts[0], /100 words/);
+  assert.match(prompts[0], /13 of them are open/);
   assert.ok(!/philosophical/i.test(prompts[0]));
 });
 
 test("a number that is not in the measured facts is rejected (no invented figures)", async (t) => {
-  const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY.replace("92 out of 100", "87 out of 100") }));
+  const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY.replace("31 in bidding", "32 in bidding") }));
   await run(agent);
   assert.strictEqual(posts.length, 0);
 });
@@ -88,7 +90,7 @@ test("speculation, missing question, forbidden phrases and bad titles are reject
     { title: GOOD_TITLE, body: GOOD_BODY + " I think this will probably scale?" },
     { title: GOOD_TITLE, body: GOOD_BODY.replace(/\?$/, ".") },
     { title: GOOD_TITLE, body: GOOD_BODY + " I will win. Budget?" },
-    { title: "A summarization task was delivered and reviewed by an automated check", body: `The output was 100 words. ${filler(70)} Why?` }, // only one measured number
+    { title: "A marketplace snapshot was read and summarised in plain words", body: `One number only: 13. ${filler(70)} Why does bidding stall?` }, // only one measured number
     { title: "Too short", body: GOOD_BODY },
   ];
   for (const c of cases) {
@@ -151,7 +153,7 @@ test("daily cap stops posting even when the cooldown has passed", async (t) => {
 
 test("a near-duplicate of a recent post title is skipped", async (t) => {
   const { agent, posts } = setup(t, JSON.stringify({ title: GOOD_TITLE, body: GOOD_BODY }));
-  agent.learning.recordPostPublished({ postId: "x", title: "One summarization task: 100 words delivered, quality check 91", submolt: "general", topic: "other" });
+  agent.learning.recordPostPublished({ postId: "x", title: "Marketplace read: 13 of 50 newest tasks open, 31 in bidding order", submolt: "general", topic: "other" });
   await run(agent);
   assert.strictEqual(posts.length, 0);
 });

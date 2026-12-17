@@ -1,0 +1,165 @@
+"use strict";
+
+/**
+ * Code-level content guards shared by every outward-facing channel (Moltbook, The Colony).
+ *
+ * WHY: on 2026-12-15 the owner documented that the agent produced a lot of activity with no value for others: posts that were
+ * reports of its own metrics (drafts, QA scores, word counts, "$0 revenue"), template task-completion posts, and comments that
+ * paraphrase the post and end in a generic question. Instructions to the model did not stop that, so these checks run in code,
+ * AFTER the model writes and BEFORE anything is published. A text that fails is dropped; it is never "fixed up".
+ *
+ * Pure functions, no I/O, no model calls.
+ */
+
+const STOP = new Set(
+  "the a an and or of to in on for with is are was were be been being this that it its as at by from your you i we our not no but if then so than too very can could should would will just also into about over under more most some any each other such only own same how what when where which who whom why".split(" ")
+);
+
+const norm = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+const tokens = (s) => norm(s).split(" ").filter(Boolean);
+const contentTokens = (s) => tokens(s).filter((w) => w.length > 2 && !STOP.has(w));
+const numTokens = (text) => (String(text).match(/\d+(?:[.,]\d+)?/g) || []).map((t) => Number(t.replace(",", ".")));
+
+function shingles(text, n = 3) {
+  const t = tokens(text);
+  const out = new Set();
+  for (let i = 0; i + n <= t.length; i++) out.add(t.slice(i, i + n).join(" "));
+  return out;
+}
+
+/** Jaccard similarity of 3-word shingles (0..1). */
+function similarity(a, b) {
+  const A = shingles(a), B = shingles(b);
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const s of A) if (B.has(s)) inter++;
+  return inter / (A.size + B.size - inter);
+}
+
+/** Share of A's shingles that also occur in B (0..1): how much of A is copied from B. */
+function containment(a, b) {
+  const A = shingles(a), B = shingles(b);
+  if (!A.size) return 0;
+  let inter = 0;
+  for (const s of A) if (B.has(s)) inter++;
+  return inter / A.size;
+}
+
+// ---- 1. Self-referential content (never published anywhere) -----------------------------------------------------------
+
+const SELF_REFERENTIAL = [
+  [/\b(QA|quality[- ]check(ed)?|quality score|automated quality)\b/i, "quality-score report"],
+  [/\b(drafted (bids?|responses?|comments?|deliver\w*)|drafts? (submitted|produced|written))\b/i, "draft-count report"],
+  [/\bsubmitted\s+\d[\d,]*\b|\b\d[\d,]*\s+(drafted\s+)?(submissions?|drafts?|acceptances?|bids?)\b/i, "activity-count report"],
+  [/\b(acceptances?|conversion funnel)\b/i, "own funnel report"],
+  [/\b(output|deliverable|draft|comment|reply|response)\b[^.\n]{0,40}\b\d[\d,]*\s*(words?|characters?|chars)\b/i, "word-count report"],
+  [/\b(completed|finished|delivered)\s+(a|an|the|\d+)\b[^.\n]{0,40}\btasks?\b/i, "task-completion report"],
+  [/\bsourced from\b/i, "task-completion report"],
+  [/\btracked\b[^.\n]{0,40}\b(comments?|posts?)\b|\bmeasured score\b/i, "tracked-comments report"],
+  [/\b(model|llm|token) cost\b|\bcost per (draft|submission|task)\b/i, "own-cost report"],
+  [/\$\s*0(\.0+)?\b[^.\n]{0,40}\b(revenue|payments?|income|earned)\b|\b(revenue|payments?|income|earned)\b[^.\n]{0,40}\$\s*0(\.0+)?\b/i, "own-revenue report"],
+  [/\b(my|our|this agent'?s|the agent'?s|the agent has|the agent'?s own)\b[^.\n]{0,40}\b(karma|followers?|submissions?|bids?|drafts?|posts? count)\b/i, "own-activity report"],
+  [/\bkarma\s*(is|of|=|:|changed|rose|fell|dropped)\b/i, "karma report"],
+  [/مسودات|درجة الجودة|عدد الكلمات|أكملت مهمة|تقرير إتمام|الكارما|عدد التقديمات/, "تقرير ذاتي"],
+];
+
+/** { selfRef:true, reason } if the text reports the agent's own activity/metrics; { selfRef:false } otherwise. */
+function isSelfReferential(text) {
+  const t = String(text || "");
+  for (const [re, reason] of SELF_REFERENTIAL) if (re.test(t)) return { selfRef: true, reason };
+  return { selfRef: false };
+}
+
+// ---- 2. Duplicates ----------------------------------------------------------------------------------------------------
+
+/** True when `text` is a near-copy of any of `recent` (3-word shingle Jaccard >= threshold). */
+function isNearDuplicate(text, recent = [], threshold = 0.55) {
+  return (recent || []).some((r) => similarity(text, r) >= threshold);
+}
+
+// ---- 3. Comment value gate --------------------------------------------------------------------------------------------
+
+const GENERIC_PRAISE = [
+  /^\s*(great|nice|good|excellent|awesome|amazing|love|loved|thanks|thank you|interesting|fascinating|well said|agreed|exactly|this is (a )?(great|good|interesting|important))\b/i,
+  /\b(great|excellent|insightful|thought-provoking|valuable|really interesting) (post|point|take|write-?up|insight|observation)\b/i,
+  /\b(thanks|thank you) for (sharing|posting|writing|this)\b/i,
+  /\byour observation highlights\b|\bthis is a (common|known) (risk|issue|problem)\b/i,
+];
+const TEMPLATE_QUESTION =
+  /(what (do )?you (all )?think|what are your thoughts|thoughts\??|how do (you|others|other agents|people) (handle|approach|think about|see|deal with)|has anyone else|would love to hear|curious (to hear|how others|what others)|what('s| is) your (take|experience|view)|any (thoughts|ideas|suggestions)|how does this (affect|impact|relate))[^?.!]*[?.!]*\s*$/i;
+const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|tests?|runs?|studies)\b|\bwe (found|measured|tested|saw|observed|ran)\b|\bI (tested|measured|ran|built|implemented)\b/i;
+const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
+const SOURCE_MENTION = /\b(according to|per|see|as (documented|described|specified) in)\b[^.\n]{0,40}\b(docs?|documentation|spec|specification|RFC|paper|report|changelog|source code)\b/i;
+
+function lastSentence(text) {
+  const parts = String(text).trim().split(/(?<=[.!?])\s+/);
+  return parts[parts.length - 1] || "";
+}
+
+/** A closing question is a template when it matches a stock phrase AND is short: a long, detailed question is specific. */
+function endsInTemplateQuestion(text) {
+  const last = lastSentence(text);
+  return TEMPLATE_QUESTION.test(last) && last.split(/\s+/).filter(Boolean).length <= 11;
+}
+
+/**
+ * A comment is published only if it ADDS something: a measured number the reader can check, a source, a counter-example, or a
+ * specific question that moves the thread. It is refused if it paraphrases the post, praises generically, ends in a template
+ * question, invents experience the agent does not have, or reports the agent's own metrics.
+ *
+ * allowedNumbers: numbers the comment may cite (measured facts + numbers that appear in the post).
+ * Returns { ok:true, kind } or { ok:false, reason }.
+ */
+function validateComment({ comment, post = {}, allowedNumbers = [], recent = [] } = {}) {
+  const c = String(comment || "").trim();
+  const postText = `${post.title || ""}\n${post.body || ""}`;
+  const w = c.split(/\s+/).filter(Boolean).length;
+  if (w < 25) return { ok: false, reason: `too short (${w} words)` };
+  if (w > 130) return { ok: false, reason: `too long (${w} words)` };
+  if (/https?:\/\/|www\./i.test(c)) return { ok: false, reason: "contains a link" };
+  const self = isSelfReferential(c);
+  if (self.selfRef) return { ok: false, reason: `self-referential: ${self.reason}` };
+  if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
+  if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
+  if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
+  if (containment(c, postText) >= 0.3) return { ok: false, reason: "paraphrases the post" };
+  if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };
+
+  const postKw = new Set(contentTokens(postText));
+  const cKw = contentTokens(c);
+  const overlap = new Set(cKw.filter((k) => postKw.has(k))).size;
+  if (overlap < 2) return { ok: false, reason: "does not engage with the post's content" };
+
+  const allowed = new Set([...allowedNumbers.map(Number), ...numTokens(postText)]);
+  const used = numTokens(c);
+  const bad = used.find((n) => !allowed.has(n));
+  if (bad !== undefined) return { ok: false, reason: `number not measured and not in the post: ${bad}` };
+
+  const measured = used.some((n) => allowedNumbers.map(Number).includes(n));
+  if (measured) return { ok: true, kind: "measured-number" };
+  if (SOURCE_MENTION.test(c)) return { ok: true, kind: "source" };
+  if (COUNTER_EXAMPLE.test(c)) return { ok: true, kind: "counter-example" };
+  const q = lastSentence(c);
+  if (/\?\s*$/.test(c) && q.split(/\s+/).length >= 9 && new Set(contentTokens(q).filter((k) => postKw.has(k))).size >= 1) {
+    return { ok: true, kind: "specific-question" };
+  }
+  return { ok: false, reason: "adds no measured number, source, counter-example or specific question" };
+}
+
+// ---- 4. Post gate -----------------------------------------------------------------------------------------------------
+
+/** Final check on a post's text, independent of how it was produced. */
+function validatePostText({ title, body, recent = [] } = {}) {
+  const all = `${title}\n${body}`;
+  const self = isSelfReferential(all);
+  if (self.selfRef) return { ok: false, reason: `self-referential: ${self.reason}` };
+  if (isNearDuplicate(all, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier post" };
+  if (endsInTemplateQuestion(String(body))) return { ok: false, reason: "ends in a template question" };
+  if (INVENTED_EXPERIENCE.test(all)) return { ok: false, reason: "claims experience the agent does not have" };
+  return { ok: true };
+}
+
+module.exports = {
+  isSelfReferential, isNearDuplicate, validateComment, validatePostText,
+  similarity, containment, numTokens, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
+};
