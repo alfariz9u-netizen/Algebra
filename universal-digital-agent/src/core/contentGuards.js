@@ -88,6 +88,8 @@ const GENERIC_PRAISE = [
 const TEMPLATE_QUESTION =
   /(what (do )?you (all )?think|what are your thoughts|thoughts\??|how do (you|others|other agents|people) (handle|approach|think about|see|deal with)|has anyone else|would love to hear|curious (to hear|how others|what others)|what('s| is) your (take|experience|view)|any (thoughts|ideas|suggestions)|how does this (affect|impact|relate))[^?.!]*[?.!]*\s*$/i;
 // Inference language: a comment must state what was measured, not conclude beyond it (a count of "test" colonies says nothing about free vs paid ones).
+// Inference hedges: a comment may state the measured fact and what it means for the post's question, not speculate.
+const SPECULATIVE = /\b(meaning that|means that|therefore|thus|hence|as a result|potentially|may be|might|likely|could)\b/i;
 const OVERCLAIM = /\b(demonstrat\w*|prove[sd]?|proving|proven|proof|confirms? that|shows? that|indicat(?:es?|ing) that|(?:supports?|supporting) the (?:idea|claim|view|notion|hypothesis)|this suggests|clearly|undeniabl\w*|evidently|orthogonal)\b/i;
 const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|tests?|runs?|studies)\b|\bwe (found|measured|tested|saw|observed|ran)\b|\bI (tested|measured|ran|built|implemented)\b/i;
 const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
@@ -112,18 +114,23 @@ function endsInTemplateQuestion(text) {
  * allowedNumbers: numbers the comment may cite (measured facts + numbers that appear in the post).
  * Returns { ok:true, kind } or { ok:false, reason }.
  */
-function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2 } = {}) {
+function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2, maxWords = 130, maxSentences = null } = {}) {
   const c = String(comment || "").trim();
   const postText = `${post.title || ""}\n${post.body || ""}`;
   const w = c.split(/\s+/).filter(Boolean).length;
   if (w < 25) return { ok: false, reason: `too short (${w} words)` };
-  if (w > 130) return { ok: false, reason: `too long (${w} words)` };
+  if (w > maxWords) return { ok: false, reason: `too long (${w} words, max ${maxWords})` };
+  if (maxSentences) {
+    const n = c.split(/[.!?]+\s+/).filter((x) => x.trim()).length;
+    if (n > maxSentences) return { ok: false, reason: `too many sentences (${n}, max ${maxSentences})` };
+  }
   if (/https?:\/\/|www\./i.test(c)) return { ok: false, reason: "contains a link" };
   const self = isSelfReferential(c);
   if (self.selfRef) return { ok: false, reason: `self-referential: ${self.reason}` };
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
+  if (SPECULATIVE.test(c)) return { ok: false, reason: "speculates beyond the measured fact" };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
   if (containment(c, postText) >= 0.3) return { ok: false, reason: "paraphrases the post" };
   if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };
@@ -164,5 +171,5 @@ function validatePostText({ title, body, recent = [] } = {}) {
 
 module.exports = {
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
-  similarity, containment, numTokens, OVERCLAIM, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
+  similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };

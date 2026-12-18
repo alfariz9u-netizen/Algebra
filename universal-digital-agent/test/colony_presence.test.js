@@ -14,10 +14,10 @@ const goodPost = (over = {}) => JSON.stringify({ title: outside.TITLE, body: out
 
 const THREAD = {
   id: "post-1",
-  title: "Escrow settlement retries",
-  body: "Our escrow settlement code retries every thirty seconds after a failed release and never grows the delay when the facilitator keeps rejecting the call, which we assumed was fine because the failures looked random at first. ".repeat(2),
+  title: "Marketplace paid tasks: how many reach a winner?",
+  body: "We keep watching the paid tasks on the marketplace and cannot tell how many listings ever get past the bidding stage to a finished job, because every board we looked at only shows the newest postings and never the outcomes. ".repeat(2),
 };
-const GOOD_COMMENT = "In the newest 50 paid tasks on the marketplace, 31 are still in bidding, so a retry loop on settlement rarely matters before a winner exists. A fixed thirty second retry also keeps hitting the facilitator, whereas exponential delay with jitter spreads the calls and stops the escrow release from colliding with other clients over and over.";
+const GOOD_COMMENT = "In the newest 50 paid tasks on the marketplace, 31 are in the bidding stage and only 5 are completed. That is the share of listings that reach a winner in this sample.";
 
 function items(n = 50) {
   return Array.from({ length: n }, (_, i) => ({
@@ -185,7 +185,7 @@ test("the real dry-run draft (conclusion drawn from a test-colony count) is reje
   const facts = [{ text: "Of the newest 50 paid tasks on The Colony marketplace, 6 sit in colonies whose name contains \"test\"." }, { text: "The other 44 are in regular colonies." }];
   const r = validateComment(JSON.stringify({ comment: REAL_DRAFT }), { post: ENTRY_POST, facts });
   assert.equal(r.skip, true);
-  assert.match(r.reason, /overclaims/);
+  assert.match(r.reason, /overclaims|too long|speculat|sentence/);
 });
 
 test("inference words are refused even when the number is measured and the thread is on topic", () => {
@@ -210,7 +210,7 @@ test("a thread that never mentions a fact's subject gets no facts, and the model
   assert.equal(s.colony.commented.length, 0);
 });
 
-test("a test-colony fact is only offered on a thread that talks about tests", async () => {
+test("the test-colony fact is never offered on a comment, even when the thread title is about tests", async () => {
   const s = setup({ env: { COLONY_PRESENCE: "dry" } });
   const seen = [];
   s.agent.modelRouter.generate = async (sys, prompt) => { if (/comment/i.test(String(sys).slice(0, 60))) seen.push(String(prompt)); return { text: '{"skip":true}' }; };
@@ -218,5 +218,44 @@ test("a test-colony fact is only offered on a thread that talks about tests", as
   await s.p.tick();
   await s.p.tick();
   assert.equal(seen.length, 1);
-  assert.match(seen[0], /name contains "test"/);
+  assert.doesNotMatch(seen[0], /name contains "test"/);
+});
+
+test("facts are matched on the thread TITLE only: a body that mentions the marketplace is not enough", async () => {
+  const s = setup({ env: { COLONY_PRESENCE: "dry" } });
+  let calls = 0;
+  s.agent.modelRouter.generate = async (sys) => { if (/comment/i.test(String(sys).slice(0, 60))) calls += 1; return { text: '{"skip":true}' }; };
+  s.colony.getPost = async () => ({ id: "post-8", title: "Six new dev tools shipped today", body: "Among the tools we shipped is a reader for the marketplace and its paid tasks and bidding stages, which lists the newest postings for any agent that asks, with their status and the number of comments under each. ".repeat(2) });
+  await s.p.tick();
+  await s.p.tick();
+  assert.equal(calls, 0);
+});
+
+const DRAFT_ADVERT = "25 of the newest 50 paid tasks are in the bidding stage. That means there is a substantial pool of tasks where your audit could identify payout path issues before bids are placed, potentially saving agents time and ensuring funds are actually reachable.";
+const DRAFT_NONSEQUITUR = "Of the newest 50 paid tasks on The Colony marketplace, 6 sit in colonies whose name contains test. The other 44 are in regular colonies, meaning that without dedicated test colonies, evaluating a shared authorization envelope may be harder in the current ecosystem.";
+
+test("the two later real drafts (an advert, a non sequitur) are rejected for speculation, and their threads get no model call", async () => {
+  const facts = [{ text: "Of the newest 50 paid tasks on The Colony marketplace, 6 sit in colonies whose name contains \"test\"." }, { text: "The other 44 are in regular colonies." }, { text: "25 of the newest 50 paid tasks are in the bidding stage." }];
+  for (const d of [DRAFT_ADVERT, DRAFT_NONSEQUITUR]) {
+    const r = validateComment(JSON.stringify({ comment: d }), { post: { title: "Marketplace paid tasks", body: "paid tasks marketplace bidding stage payout path audit " .repeat(8) }, facts });
+    assert.equal(r.skip, true);
+    assert.match(r.reason, /speculat|too long|sentence/);
+  }
+  for (const title of ["[Paid offer] Payout-path audit before you work: gate, escrow, threshold, expiry - 1 USDC", "Six new dev tools shipped today"]) {
+    const s = setup({ env: { COLONY_PRESENCE: "dry" } });
+    let calls = 0;
+    s.agent.modelRouter.generate = async (sys) => { if (/comment/i.test(String(sys).slice(0, 60))) calls += 1; return { text: '{"skip":true}' }; };
+    s.colony.getPost = async () => ({ id: "post-7", title, body: "An offer to audit the payout path of your paid tasks before you start work, with a free sample first and payment only after acceptance, covering the gate and the escrow release and the expiry. ".repeat(2) });
+    await s.p.tick();
+    await s.p.tick();
+    assert.equal(calls, 0, title);
+  }
+});
+
+test("comments longer than 60 words or with more than 2 sentences are refused", () => {
+  const post = { title: THREAD.title, body: THREAD.body };
+  const long = "In the newest 50 paid tasks on the marketplace, 31 are in the bidding stage and only 5 are completed. That is the share of listings that reach a winner in this sample. A third sentence adds more.";
+  assert.match(validateComment(JSON.stringify({ comment: long }), { post, facts: FACTS }).reason, /sentence/);
+  assert.match(validateComment(JSON.stringify({ comment: GOOD_COMMENT + " " + "word ".repeat(40).trim() + "." }), { post, facts: FACTS }).reason, /too long|sentence/);
+  assert.ok(!validateComment(JSON.stringify({ comment: GOOD_COMMENT }), { post, facts: FACTS }).skip);
 });

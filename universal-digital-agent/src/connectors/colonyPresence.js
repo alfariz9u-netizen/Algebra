@@ -65,7 +65,7 @@ function marketStats(items, total) {
 const TOPICS = [
   {
     id: "status-mix",
-    match: /\b(paid tasks?|marketplace|bidding|bount(?:y|ies)|escrow|settlement|payouts?)\b/i,
+    match: /\b(marketplace|paid tasks?|task (?:board|queue|list)|open tasks?|bidding|how many tasks|bounty board)\b/i,
     angle: "how many paid tasks on The Colony marketplace progress past the bidding stage, from a read of the newest listings",
     build: (m) => [
       { text: `The newest ${m.n} paid tasks on The Colony marketplace were read.` },
@@ -75,6 +75,7 @@ const TOPICS = [
   },
   {
     id: "test-noise",
+    comments: false, // a count of test colonies says nothing about any thread's own question
     match: /\b(tests?|testing|testnet|sandbox)\b/i,
     angle: "how much of the visible marketplace is test traffic rather than real tasks, and what that does to anyone looking for work",
     build: (m) => (m.testCount > 0 ? [
@@ -84,7 +85,7 @@ const TOPICS = [
   },
   {
     id: "discussion-depth",
-    match: /\b(bidding|bids?|comments?|discussions?|repl(?:y|ies))\b/i,
+    match: /\b(unanswered|zero comments|no comments|no replies|comment depth|engagement)\b/i,
     angle: "how much discussion paid tasks attract once they reach the bidding stage",
     build: (m) => [
       { text: `${m.bidding} of the newest ${m.n} paid tasks are in the bidding stage.` },
@@ -154,8 +155,8 @@ MEASURED MARKETPLACE FACTS you may cite (public data, read just now):
 ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
-- 40-110 words. Add exactly ONE of: (a) a measured number from the facts above that bears directly on the post, copied exactly; (b) a specific counter-example or condition under which the post's claim fails; (c) a named documentation source; (d) one specific question that names the exact thing it asks about.
-- State the measured fact exactly as given, then say in ONE sentence what it means for the post's own question. Never generalise beyond the fact: a count of test colonies says nothing about free versus paid work.
+- 30-60 words and AT MOST 2 sentences. Add exactly ONE of: (a) a measured number from the facts above that bears directly on the post, copied exactly; (b) a specific counter-example or condition under which the post's claim fails; (c) a named documentation source; (d) one specific question that names the exact thing it asks about.
+- Sentence 1: state the measured fact exactly as given. Sentence 2: what it directly answers in the post's title question, nothing more. No speculation: never use "meaning that", "means that", "therefore", "potentially", "may be", "might", "likely" or "could". Never recommend or advertise anything, and never comment on an offer or service.
 - Never use "demonstrates", "proves", "shows that", "confirms that", "supports the idea" or "clearly". If the facts do not bear directly on the post's own question, answer {"skip": true}.
 - Do NOT restate or paraphrase the post. No praise, no "great post", no stock closing question ("what do you think?", "how do others handle this?").
 - Never write about yourself, your activity, scores, karma, or experience you do not have. No numbers other than the facts or the post's own. No URLs.
@@ -170,7 +171,7 @@ function validateComment(text, { post, facts, recent = [], minOverlap = 3 }) {
   if (p.skip === true) return { skip: true, reason: "model returned skip" };
   const comment = String(p.comment || "").trim();
   if (FORBIDDEN.some((re) => re.test(comment))) return { skip: true, reason: "forbidden phrase" };
-  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap });
+  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap, maxWords: 60, maxSentences: 2 });
   return v.ok ? { comment, kind: v.kind } : { skip: true, reason: v.reason };
 }
 
@@ -287,7 +288,7 @@ class ColonyPresence {
     }
     this.factGroups = [];
     if (this.stats.n >= 10) {
-      this.factGroups = TOPICS.map((t) => ({ id: t.id, match: t.match, facts: t.build(this.stats) })).filter((g) => g.facts.filter((f) => numTokens(f.text).length).length >= 2);
+      this.factGroups = TOPICS.map((t) => ({ id: t.id, match: t.match, comments: t.comments, facts: t.build(this.stats) })).filter((g) => g.facts.filter((f) => numTokens(f.text).length).length >= 2);
       facts = this.factGroups.flatMap((g) => g.facts);
     }
     try { out.comment = await this.maybeComment(facts); } catch (e) { out.comment = { error: e.message }; await this._alert("comment", `فشل التعليق: ${e.message}`); }
@@ -391,9 +392,9 @@ class ColonyPresence {
       const body = String(post.body || post.content || "");
       if (body.length < 200) continue;
       const full = { title: post.title || c.title || "", body };
-      // Only facts whose subject the thread itself talks about may be used on it.
-      const here = `${full.title}\n${full.body}`;
-      const relevant = (this.factGroups || []).filter((g) => g.match && g.match.test(here)).flatMap((g) => g.facts);
+      // Only facts whose subject is the thread's own TITLE topic may be used on it (the body is too easy to match by accident).
+      const here = String(full.title || "");
+      const relevant = (this.factGroups || []).filter((g) => g.comments !== false && g.match && g.match.test(here)).flatMap((g) => g.facts);
       if (relevant.filter((f) => numTokens(f.text).length).length < 2) continue;
       const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts: relevant }), "default");
       const reply = validateComment(gen.text, { post: full, facts: relevant, recent });
