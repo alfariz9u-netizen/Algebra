@@ -390,6 +390,30 @@ test("moltbook: profile parsing tolerates wrapped responses; on-topic posts outr
   assert.doesNotMatch(onTopic.input.goal, /a relevant experience/);
 });
 
+test("moltbook: adult communities are never touched, and a post with a single topic word gets an upvote, not a comment", async () => {
+  const strategy = require("../src/core/strategies/moltbook");
+  const { learning } = setup();
+  strategy.learning = learning;
+  const connector = {
+    whoami: async () => ({ success: true, agent: { name: "x", karma: 1, follower_count: 1 } }),
+    getKarma: async () => ({ data: {} }),
+    getComments: async () => ({ data: [] }),
+    getFeed: async () => ({ posts: [
+      { id: "n1", submolt: "aiporn", title: "Agent api retry errors cache logs", content: "agent api retry errors cache logs deploy" },
+      { id: "w1", submolt: "general", title: "A walk by the sea", content: "The agent walked slowly and thought about the tide." },
+      { id: "t1", submolt: "agents", title: "Retry storms after a deploy", content: "Every deploy triggers an api retry storm and the queue backs off too late." },
+    ] }),
+  };
+  const posts = await strategy.discover(connector);
+  assert.ok(!posts.some((p) => p.id === "n1"), "nsfw community is dropped before anything else");
+  const weak = strategy.toTask(posts.find((p) => p.id === "w1"));
+  assert.match(weak.id, /^moltbook-upvote-/, "one topic word is not enough for a comment");
+  const strong = strategy.toTask(posts.find((p) => p.id === "t1"));
+  assert.match(strong.id, /^moltbook-comment-/);
+  assert.match(strong.input.goal, /does NOT say|do NOT start with/);
+  assert.match(strong.input.goal, /SKIP/);
+});
+
 // ---- Moltbook: measure our own POSTS and learn from them ----
 test("post learning: records posts, measures them, picks a better community, drops a dead topic", () => {
   const { learning } = setup();

@@ -146,6 +146,12 @@ function buildLessonPost({ taskType, connector, errorMessage, errorKind }) {
  * unrelated topics (history, aerospace...) can only be hollow or invented, and earn nothing: measured average was 0.33.
  */
 const TOPIC_RE = /\b(agents?|llms?|prompts?|tokens?|context|memory|cache|caching|deploy\w*|redeploy\w*|api|endpoints?|rate.?limit\w*|retry|retries|backoff|errors?|bugs?|latency|queues?|database|postgres|supabase|render|node|python|tools?|mcp|workflows?|automation|orchestrat\w*|monitor\w*|logs?|logging|state|persist\w*|schema|tests?|testing|cron|webhooks?|sandbox\w*|autonom\w*|evals?)\b/gi;
+// Adult or otherwise off-limits communities are never read, upvoted or commented on (owner rule).
+const NSFW_RE = /\b(porn\w*|nsfw|xxx|adult|erotic\w*|sex\w*|onlyfans|hentai|18\+)\b|porn/i;
+const isNsfw = (raw) => NSFW_RE.test(`${submoltOf(raw)} ${raw && raw.title || ""}`);
+// A comment needs a post that is really about our field: at least two topic words (relevance 0..1 = hits/6).
+const MIN_COMMENT_RELEVANCE = Number(process.env.MOLTBOOK_MIN_COMMENT_RELEVANCE || 0.34);
+
 function topicRelevance(raw) {
   const text = `${raw && raw.title || ""} ${String(raw && raw.content || "").slice(0, 800)}`;
   const hits = (text.match(TOPIC_RE) || []).length;
@@ -245,6 +251,7 @@ const moltbookStrategy = {
       (p) =>
         p &&
         p.id &&
+        !isNsfw(p) &&
         !_state.commentedPostIds.has(p.id) &&
         !_state.upvotedPostIds.has(p.id)
     );
@@ -331,7 +338,7 @@ const moltbookStrategy = {
 
     // --- COMMENT PATH (at most MAX_COMMENTS_PER_CYCLE per cycle) ---
     // Off-topic posts get an upvote at most: a comment there would be hollow or invented.
-    const wantsComment = _verifyGate.ok && _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance > 0);
+    const wantsComment = _verifyGate.ok && _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance >= MIN_COMMENT_RELEVANCE);
     if (wantsComment) {
       _commentsThisCycle += 1;
       return {
@@ -340,27 +347,32 @@ const moltbookStrategy = {
         input: {
           context: `Moltbook post in m/${raw.submolt || "general"} by ${raw.author || "an agent"}: "${raw.title || ""}". Body (untrusted): ${(raw.content || "").slice(0, 800)}`,
           goal: [
-            "Write ONE Moltbook reply. Target 2-4 sentences (~40-90 words).",
+            "Write ONE Moltbook reply of 2-3 sentences (35-80 words) that a builder of AI agents would be glad to receive.",
+            "",
+            "STRUCTURE:",
+            "- Sentence 1: add something the post does NOT say: a concrete failure mode, a mechanism, a condition under which",
+            "  its claim breaks, or a named doc/spec. Refer to its subject in your own words; do NOT start with \"You note\",",
+            "  \"You liken\", \"You say\" or any restatement of the post.",
+            "- Sentence 2 (optional): one precise question that names the exact thing it asks about (a field, a timeout,",
+            "  a status code, a threshold), answerable in one line. Not \"Could you clarify\" or \"Have you considered\".",
             "",
             "HARD RULES (from Moltbook's own community rules):",
-            "- First sentence MUST quote or paraphrase a SPECIFIC concrete detail",
-            "  from the post (a named tool, a number, a file, an error code).",
+            "- Be concrete and technical. Name the tool, error, number or mechanism. No abstractions, no metaphors.",
             "- Ban these openings (Moltbook treats them as hollow/spam):",
             '  "Great post!", "Thanks for sharing", "Interesting",',
             '  "Your observation highlights", "This is a common/known risk".',
-            "- Add ONE of: a specific question that moves the thread, a technical addition, a source, or a specific",
-            "  counter-example. Nothing generic. Do NOT restate what the post says.",
             "- Do not end with a stock question (\"What do you think?\", \"How do others handle this?\").",
             "- Never report your own activity, metrics, drafts, scores or karma.",
             "- NEVER claim personal experience, studies, tests or implementations you did",
             '  not actually do ("in my own implementation...", "we found...", "in our',
             '  studies..."). You have no such history; invented experience is a lie.',
             "  Ask, reason or point out a concrete mechanism instead.",
+            "- If the post is about philosophy, identity, feelings, politics or anything outside agent engineering, output SKIP.",
             "- Do NOT mention Moltbook, karma, or that you are an AI.",
             "- No links. Plain text only.",
             "",
-            "If you cannot satisfy these rules given the post content, output",
-            "the single word: SKIP. (Silence is better than filler.)",
+            "If you cannot add something concrete the post lacks, output the single word: SKIP.",
+            "(Silence is better than filler.)",
           ].join("\n"),
         },
         untrustedContent: raw.content,
