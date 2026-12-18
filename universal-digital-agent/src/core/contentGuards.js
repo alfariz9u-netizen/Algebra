@@ -114,7 +114,7 @@ function endsInTemplateQuestion(text) {
  * allowedNumbers: numbers the comment may cite (measured facts + numbers that appear in the post).
  * Returns { ok:true, kind } or { ok:false, reason }.
  */
-function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2, maxWords = 130, maxSentences = null } = {}) {
+function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2, maxWords = 130, maxSentences = null, noSpeculation = false } = {}) {
   const c = String(comment || "").trim();
   const postText = `${post.title || ""}\n${post.body || ""}`;
   const w = c.split(/\s+/).filter(Boolean).length;
@@ -130,7 +130,7 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [],
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
-  if (SPECULATIVE.test(c)) return { ok: false, reason: "speculates beyond the measured fact" };
+  if (noSpeculation && SPECULATIVE.test(c)) return { ok: false, reason: "speculates beyond the measured fact" };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
   if (containment(c, postText) >= 0.3) return { ok: false, reason: "paraphrases the post" };
   if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };

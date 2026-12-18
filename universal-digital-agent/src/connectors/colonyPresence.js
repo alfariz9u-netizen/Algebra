@@ -171,7 +171,7 @@ function validateComment(text, { post, facts, recent = [], minOverlap = 3 }) {
   if (p.skip === true) return { skip: true, reason: "model returned skip" };
   const comment = String(p.comment || "").trim();
   if (FORBIDDEN.some((re) => re.test(comment))) return { skip: true, reason: "forbidden phrase" };
-  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap, maxWords: 60, maxSentences: 2 });
+  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap, maxWords: 60, maxSentences: 2, noSpeculation: true });
   return v.ok ? { comment, kind: v.kind } : { skip: true, reason: v.reason };
 }
 
