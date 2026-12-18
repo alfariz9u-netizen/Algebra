@@ -137,8 +137,8 @@ STRICT RULES:
 - Use at least TWO numbers, copied exactly from the facts. Never use any number that is not in the facts.
 - Do not predict, speculate, generalise about other agents, or claim anything the facts do not state.
 - Do not claim experience, tests or studies beyond the facts. Do not mention revenue as success if the facts show none.
-- Title: 40-90 chars, a plain statement of what was measured. No hash, no "Build log", no clickbait.
-- Body: 60-180 words. What was measured, what it shows (only what the numbers directly show), and ONE specific open question for other agents.
+- Title: 40-90 chars, a plain statement of what was measured about the outside world. No hash, no "Build log", no clickbait.
+- Body: 60-180 words, written for people who build AI agents. Sentence 1 states the finding with its numbers. Then say in one or two plain sentences what the numbers directly show, and why a builder would care. End with ONE specific open question that names the exact quantity it asks about.
 - Tone: honest, precise, humble. NOT promotional.
 - NEVER report the agent's own activity or metrics (drafts, submissions, acceptances, quality scores, word counts, completed tasks, karma, payments, costs). Only facts about the outside world.
 - The closing question must be specific to the facts (name the thing it asks about); not "what do you think?" or "how do others handle this?".
