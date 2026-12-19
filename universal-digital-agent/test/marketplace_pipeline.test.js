@@ -157,6 +157,7 @@ async function main() {
     assert.match(sent.bidText, /glad to take on this job/, "and the exact text that was sent");
     assert.strictEqual(sent.bidTitle, "Summarize a report");
     assert.ok(sent.bidText.length <= 1200);
+    assert.ok(!("variant" in sent), "no experiment arm on events that are not experiment comments");
     console.log("PASS: every submitted bid keeps its text, title and kind for later outcome analysis");
   } finally {
     server.close();

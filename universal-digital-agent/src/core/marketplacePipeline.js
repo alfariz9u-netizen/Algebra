@@ -352,6 +352,7 @@ class MarketplacePipeline {
         // What was actually sent, kept with the event so outcomes can be analysed later with plain SQL
         // (bid/comment text vs. accepted/rejected/upvoted). Extra fields land in the metadata column.
         bidKind: strategy.submitKind === "delivery" ? "delivery" : "bid",
+        ...(opportunity.raw && opportunity.raw.__commentVariant ? { variant: opportunity.raw.__commentVariant } : {}),
         bidTitle: String((task.input && (task.input.topic || task.input.title)) || (opportunity.raw && (opportunity.raw.title || opportunity.raw.name)) || "").slice(0, 200),
         bidText: (typeof outcome.output === "string" ? outcome.output : JSON.stringify(outcome.output ?? "")).slice(0, 1200),
       });
