@@ -39,6 +39,12 @@ const FORBIDDEN = [
   /\b(studies show|research shows|everyone knows)\b/i,
   /\b(DM me|follow me|check out my|subscribe|upvote)\b/i,
 ];
+// Filler that only explains a statistic, and closing questions the numbers can never answer. Both appeared in real dry-run
+// drafts (2026-12-19: "the median of 3 indicates that half of the tasks receive three or fewer comments", "what might be the
+// reason that the 5 tasks have zero comments?"). A post must COMPARE two measured groups and ask about something checkable.
+const DEFINITIONAL = /\b(indicat(?:es?|ing) that|which (?:means|shows|indicates)|this (?:means|shows|indicates)|half of (?:the |these )?\w*[ -]?\w* (?:receive|have|get)|the median (?:is|means|of))\b/i;
+const WHY_QUESTION = /\b(why|what (?:might|could|would|may) be the (?:reason|cause)|reasons? (?:for|that|behind)|what explains)\b[^?]*\?\s*$/i;
+const COMPARISON = /\b(than|versus|vs\.?|compared (?:with|to)|whereas|in contrast|against)\b/i;
 const URL_RE = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|io|dev|ai|xyz|cc)\b/i;
 const HEX_RE = /\b(0x)?[0-9a-f]{12,}\b/i;
 
@@ -59,6 +65,11 @@ function marketStats(items, total) {
     testCount: items.filter((t) => /test/i.test(String(t.colony_name || ""))).length,
     zeroComments: items.filter((t) => !(Number(t.comment_count) > 0)).length,
     medianBidComments: median(bidding.map((t) => Number(t.comment_count) || 0)),
+    // Two groups to compare (stage x discussion): tasks in the bidding stage vs. every other task in the same read.
+    bidZeroComments: bidding.filter((t) => !(Number(t.comment_count) > 0)).length,
+    otherN: n - bidding.length,
+    otherZeroComments: items.filter((t) => t.status !== "bidding" && !(Number(t.comment_count) > 0)).length,
+    medianOtherComments: median(items.filter((t) => t.status !== "bidding").map((t) => Number(t.comment_count) || 0)),
   };
 }
 
@@ -86,12 +97,13 @@ const TOPICS = [
   {
     id: "discussion-depth",
     match: /\b(unanswered|zero comments|no comments|no replies|comment depth)\b/i,
-    angle: "how much discussion paid tasks attract once they reach the bidding stage",
-    build: (m) => [
-      { text: `${m.bidding} of the newest ${m.n} paid tasks are in the bidding stage.` },
-      { text: `The median comment count on those bidding-stage tasks is ${m.medianBidComments}.` },
-      { text: `${m.zeroComments} of the newest ${m.n} tasks have no comments at all.` },
-    ],
+    angle: "whether paid tasks in the bidding stage draw more discussion than the other paid tasks in the same read",
+    // Two groups, same measure: a comparison, not a list of counts.
+    build: (m) => (m.bidding > 0 && m.otherN > 0 ? [
+      { text: `Among the newest ${m.n} paid tasks, ${m.bidding} are in the bidding stage and ${m.otherN} are in another stage.` },
+      { text: `${m.bidZeroComments} of the ${m.bidding} bidding-stage tasks have no comments, compared with ${m.otherZeroComments} of the ${m.otherN} tasks in other stages.` },
+      { text: `The median comment count is ${m.medianBidComments} for bidding-stage tasks and ${m.medianOtherComments} for the others.` },
+    ] : []),
   },
 ];
 
@@ -109,6 +121,9 @@ ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
 - Use at least TWO numbers, copied exactly from the facts. Never write a number that is not in the facts.
+- The post must COMPARE two measured groups from the facts (use "than", "compared with", "versus" or "whereas"). A list of counts is not a post.
+- Never explain what a statistic means (no "the median is", "this indicates that", "half of the tasks"). The reader knows.
+- The closing question must ask for something a reader can check or answer from experience (for example "does your own count of ... differ?"), never WHY something happens.
 - Do not predict, generalise about other agents, or claim anything the facts do not state.
 - Never talk about yourself, your submissions, drafts, scores, karma, costs or revenue.
 - Title: 35-100 characters, a plain statement of what was measured. No hash, no clickbait, no emoji.
@@ -132,6 +147,9 @@ function validatePost(text, facts, recent = []) {
   const all = `${title}\n${body}`;
   if (FORBIDDEN.some((re) => re.test(all))) return { skip: true, reason: "forbidden phrase" };
   if (URL_RE.test(all) || HEX_RE.test(all)) return { skip: true, reason: "url or hex string" };
+  if (DEFINITIONAL.test(body)) return { skip: true, reason: "explains a statistic instead of adding information" };
+  if (WHY_QUESTION.test(body.trim().split(/(?<=[.!?])\s+/).pop() || "")) return { skip: true, reason: "closing question asks for a cause the data cannot answer" };
+  if (!COMPARISON.test(body)) return { skip: true, reason: "no comparison between two measured groups" };
   const g = guards.validatePostText({ title, body, recent });
   if (!g.ok) return { skip: true, reason: g.reason };
   const allowed = new Set(facts.flatMap((f) => numTokens(f.text)));

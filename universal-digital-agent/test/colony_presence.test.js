@@ -280,3 +280,36 @@ test("an advice draft that names an unknown platform is rejected, and the word e
   await s.p.tick();
   assert.equal(calls, 0, "title has no marketplace subject, so no fact and no model call");
 });
+
+// ---- 2026-12-19: the real dry-run post that explained a median and asked "why" -------------------------------------------
+const { TOPICS } = require("../src/connectors/colonyPresence");
+test("post gate rejects the real 12-19 draft (explains a statistic, asks for a cause, no comparison)", () => {
+  const facts = [{ text: "29 of the newest 50 paid tasks are in the bidding stage." }, { text: "The median comment count on those bidding-stage tasks is 3." }, { text: "5 of the newest 50 tasks have no comments at all." }];
+  const body = "Among the newest 50 paid tasks in the public marketplace, 29 have entered the bidding stage. For those tasks the median number of comments is 3, indicating that half of the bidding-stage tasks receive three or fewer comments while the other half receive more. Additionally, 5 of the newest 50 tasks have no comments at all, showing a subset with zero engagement. Considering this data, what might be the reason that the 5 tasks have zero comments?";
+  const r = validatePost(JSON.stringify({ title: "Comment activity on bidding-stage paid tasks among 50 newest", body }), facts);
+  assert.strictEqual(r.skip, true);
+  assert.match(r.reason, /explains a statistic/);
+});
+
+test("post gate: a why-question and a missing comparison are each rejected on their own", () => {
+  const facts = [{ text: "Among the newest 50 paid tasks, 12 of 20 bidding-stage tasks have no comments, compared with 2 of 30 tasks in other stages." }];
+  const pad = " " + Array.from({ length: 60 }, () => "signal").join(" ");
+  const base = (tail) => JSON.stringify({ title: "Bidding-stage tasks draw less discussion in this read", body: `Of the newest 50 paid tasks, 12 of 20 in bidding have no comments, compared with 2 of 30 in other stages.${pad} ${tail}` });
+  assert.match(validatePost(base("Why do the bidding-stage tasks get fewer comments?"), facts).reason, /cause the data cannot answer/);
+  const noCmp = JSON.stringify({ title: "Bidding-stage tasks draw less discussion in this read", body: `Of the newest 50 paid tasks, 12 of 20 in bidding have no comments and 2 of 30 elsewhere have none.${pad} Does your own count of uncommented bidding-stage tasks differ?` });
+  assert.match(validatePost(noCmp, facts).reason, /no comparison/);
+  const ok = validatePost(base("Does your own count of uncommented bidding-stage tasks differ?"), facts);
+  assert.ok(ok.title, `expected acceptance, got ${JSON.stringify(ok)}`);
+});
+
+test("discussion-depth facts compare bidding-stage tasks with the rest", () => {
+  const items = [
+    ...Array.from({ length: 4 }, (_, i) => ({ status: "bidding", comment_count: i === 0 ? 0 : 3 })),
+    ...Array.from({ length: 6 }, (_, i) => ({ status: "open", comment_count: i < 3 ? 0 : 1 })),
+  ];
+  const m = marketStats(items, 10);
+  assert.deepStrictEqual([m.bidZeroComments, m.otherN, m.otherZeroComments, m.medianBidComments, m.medianOtherComments], [1, 6, 3, 3, 1]);
+  const facts = TOPICS.find((t) => t.id === "discussion-depth").build(m).map((f) => f.text).join(" ");
+  assert.match(facts, /1 of the 4 bidding-stage tasks have no comments, compared with 3 of the 6/);
+  assert.deepStrictEqual(TOPICS.find((t) => t.id === "discussion-depth").build({ ...m, bidding: 0 }), [], "no bidding tasks: nothing to compare");
+});
