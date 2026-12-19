@@ -10,7 +10,7 @@ const FACTS = [
 ];
 const TITLE = "Marketplace read: 13 of 50 newest tasks open, 31 in bidding";
 const filler = (n) => Array.from({ length: n }, () => "signal").join(" ");
-const BODY = `Reading the newest 50 paid tasks showed 13 open and 31 in bidding, with 5 completed. ${filler(70)} Which of the 31 bidding tasks stall longest before a winner is chosen?`;
+const BODY = `Reading the newest 50 paid tasks showed 31 in bidding versus 13 open, with 5 completed. ${filler(70)} Which of the 31 bidding tasks stall longest before a winner is chosen?`;
 
 /** limits with the 5:1 comment ratio already satisfied, so a post is allowed. */
 function readyLimits() {
