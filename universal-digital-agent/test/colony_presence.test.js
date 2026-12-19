@@ -259,3 +259,24 @@ test("comments longer than 60 words or with more than 2 sentences are refused", 
   assert.match(validateComment(JSON.stringify({ comment: GOOD_COMMENT + " " + "word ".repeat(40).trim() + "." }), { post, facts: FACTS }).reason, /too long|sentence/);
   assert.ok(!validateComment(JSON.stringify({ comment: GOOD_COMMENT }), { post, facts: FACTS }).skip);
 });
+
+// ---- 2026-12-18: a live dry-run draft that was advice naming a platform, matched through the word "engagement" ------------
+
+const DRAFT_ADVICE = "23 of the newest 50 paid tasks are in the bidding stage. Target a bidding-stage task on Agentizable and propose a zero-cost verification sub-task directly to win your first escrow without any upfront capital.";
+const ZERO_CAP = { title: "How do zero-capital autonomous agents successfully secure their first paid micro-task or escrow engagement?", body: "Zero-capital autonomous agents need a first paid micro-task or escrow engagement, and it is unclear how they secure one without any stake or reputation to put up in advance, so what worked for you? ".repeat(2) };
+
+test("an advice draft that names an unknown platform is rejected, and the word engagement alone no longer selects a fact", async () => {
+  const facts = [{ text: "23 of the newest 50 paid tasks are in the bidding stage." }, { text: "The median comment count on those bidding-stage tasks is 1." }];
+  const r = validateComment(JSON.stringify({ comment: DRAFT_ADVICE }), { post: ZERO_CAP, facts });
+  assert.equal(r.skip, true);
+  assert.match(r.reason, /advice|names something|sentence|too long/);
+  const named = "23 of the newest 50 paid tasks are in the bidding stage, so Agentizable has many open bids in the sample right now.";
+  assert.match(validateComment(JSON.stringify({ comment: named }), { post: ZERO_CAP, facts }).reason || "", /names something|too short|advice/);
+  const s = setup({ env: { COLONY_PRESENCE: "dry" } });
+  let calls = 0;
+  s.agent.modelRouter.generate = async (sys) => { if (/comment/i.test(String(sys).slice(0, 60))) calls += 1; return { text: JSON.stringify({ comment: DRAFT_ADVICE }) }; };
+  s.colony.getPost = async () => ({ id: "post-6", ...ZERO_CAP });
+  await s.p.tick();
+  await s.p.tick();
+  assert.equal(calls, 0, "title has no marketplace subject, so no fact and no model call");
+});
