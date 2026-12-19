@@ -30,7 +30,19 @@ const agencStrategy = {
 
   discoverOperation: "fetchIncomingTasks",
   discoverPermission: "READ_PUBLIC_WEB",
-  discover: async (connector) => connector.fetchIncomingTasks(),
+  discover: async (connector) => {
+    // Readiness gate (production 7 days: 17 accepted, 16 failed, 15 rejected, 0 delivered): reading the public task list needs
+    // no wallet, but DELIVERING (a real Solana transaction) does. Without AGENC_WALLET_PATH + AGENC_RPC_URL every accepted task
+    // dies at submitDeliverable with CREDENTIAL_REQUIRED, after a paid model call. Don't draft what can't be delivered.
+    if (typeof connector.status === "function" && connector.status("submitDeliverable") !== "CONNECTED") {
+      if (!agencStrategy._warnedNotReady) {
+        agencStrategy._warnedNotReady = true;
+        console.log("[agenc] not ready to deliver (AGENC_WALLET_PATH/AGENC_RPC_URL unset): discovery skipped so no model calls are spent on tasks that cannot be submitted.");
+      }
+      return [];
+    }
+    return connector.fetchIncomingTasks();
+  },
 
   toOpportunity: async (raw) => {
     // `rewardLamports` arrives as a decimal STRING (can exceed 2^53 for large token amounts).
