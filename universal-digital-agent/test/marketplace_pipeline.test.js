@@ -151,6 +151,13 @@ async function main() {
     assert.ok(economicsSummary.countsByType.task_accepted >= 1);
     assert.ok(economicsSummary.countsByType.task_completed >= 1);
     console.log("PASS: economic intelligence records the full discover->accept->complete lifecycle");
+
+    const sent = activeAgent.economics.events.find((e) => e.type === "task_completed" && e.bidKind === "bid");
+    assert.ok(sent, "the completed bid keeps its kind");
+    assert.match(sent.bidText, /glad to take on this job/, "and the exact text that was sent");
+    assert.strictEqual(sent.bidTitle, "Summarize a report");
+    assert.ok(sent.bidText.length <= 1200);
+    console.log("PASS: every submitted bid keeps its text, title and kind for later outcome analysis");
   } finally {
     server.close();
   }

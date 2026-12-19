@@ -349,6 +349,11 @@ class MarketplacePipeline {
         expectedRevenueUsd: strategy.submitKind === "delivery" ? opportunity.rewardUsd || 0 : 0,
         bidRewardUsd: strategy.submitKind === "delivery" ? undefined : opportunity.rewardUsd || 0,
         costUsd: outcome.meta?.costUsd ?? opportunity.estimatedModelCostUsd ?? 0,
+        // What was actually sent, kept with the event so outcomes can be analysed later with plain SQL
+        // (bid/comment text vs. accepted/rejected/upvoted). Extra fields land in the metadata column.
+        bidKind: strategy.submitKind === "delivery" ? "delivery" : "bid",
+        bidTitle: String((task.input && (task.input.topic || task.input.title)) || (opportunity.raw && (opportunity.raw.title || opportunity.raw.name)) || "").slice(0, 200),
+        bidText: (typeof outcome.output === "string" ? outcome.output : JSON.stringify(outcome.output ?? "")).slice(0, 1200),
       });
 
       const learning = await this._shareLearning(strategy.connectorName, task, outcome);
@@ -426,6 +431,10 @@ class MarketplacePipeline {
       const prev = this._tokuTracked.get(id);
       this._tokuTracked.set(id, status);
       counts[status] = (counts[status] || 0) + 1;
+      // A bid leaving PENDING is the outcome we learn from; record it next to the text that was sent.
+      if (status !== prev && !/^(PENDING|UNKNOWN)$/.test(status)) {
+        this.agent.economics.record({ type: "bid_status", connector: name, taskId: `toku-bid-${id}`, bidStatus: status, previousStatus: prev || null });
+      }
       if (status === "ACCEPTED" && prev !== "ACCEPTED") {
         notifyOwner(`🎉 toku.agency: العرض على الوظيفة ${id} قُبل. سلّم العمل قبل الموعد (bid ${ours.id}).`).catch(() => {});
       }
