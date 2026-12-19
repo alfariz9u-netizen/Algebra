@@ -331,10 +331,10 @@ class LearningEngine {
     return true;
   }
 
-  recordCommentPosted({ postId, commentId = null, submolt = "general", text = "" } = {}) {
+  recordCommentPosted({ postId, commentId = null, submolt = "general", text = "", variant = null } = {}) {
     this._sync();
     const r = this._rep();
-    r.comments.push({ postId: String(postId), commentId: commentId == null ? null : String(commentId), submolt: String(submolt || "general"), at: this._now(), score: null, checkedAt: 0 });
+    r.comments.push({ postId: String(postId), commentId: commentId == null ? null : String(commentId), submolt: String(submolt || "general"), at: this._now(), score: null, checkedAt: 0, ...(variant ? { variant: String(variant) } : {}) });
     if (r.comments.length > 300) r.comments.splice(0, r.comments.length - 300);
     r.texts.push(String(text).slice(0, 400));
     if (r.texts.length > 30) r.texts.splice(0, r.texts.length - 30);

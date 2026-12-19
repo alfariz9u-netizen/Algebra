@@ -1,4 +1,5 @@
 "use strict";
+const experiment = require("./experiment");
 
 /**
  * Private daily report for the OWNER (Telegram). This is where everything the agent used to post about itself now goes:
@@ -24,6 +25,10 @@ async function buildDailyReport({ agent, colony = null, presence = null, now = D
   lines.push(`- منشورات آخر 24 ساعة: ${lim.count("moltbook", "post", DAY)} (الحد ${lim.caps.moltbookPostsPerWeek}/أسبوع) | تعليقات: ${lim.count("moltbook", "comment", DAY)} (الحد ${lim.caps.moltbookCommentsPerDay}/يوم)`);
   lines.push(`- أفضل تفاعل: ${rep && rep.bestTopics && rep.bestTopics.length ? rep.bestTopics.map((b) => `${b.name} (${b.avgScore})`).join("، ") : "لا بيانات كافية"}${rep && rep.avgPostScore != null ? ` | متوسط درجة المنشور ${rep.avgPostScore}` : ""}`);
   lines.push("- الردود الواردة: غير متاح (الوكيل لا يقرأ إشعارات Moltbook بعد؛ الواجهة لم تُفحص)");
+  try {
+    const comments = agent.learning && agent.learning._rep ? agent.learning._rep().comments : [];
+    lines.push(experiment.formatReport(experiment.compareVariants(comments)));
+  } catch { /* experiment block is optional */ }
   lines.push("- إجراءات إشرافية: غير متاح (لا مصدر قراءة معروف)");
   lines.push("");
 

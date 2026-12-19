@@ -26,6 +26,7 @@
 
 const crypto = require("node:crypto");
 const guards = require("../contentGuards");
+const experiment = require("../experiment");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -224,6 +225,62 @@ async function trackReputation(connector, learning) {
 
 // ---- Strategy -----------------------------------------------------------
 
+// Comment-instruction A/B experiment (see core/experiment.js): "old" is the wording used until 2026-12-19, "new" the current one.
+// Everything else (relevance threshold, NSFW filter, QA gates) is identical for both arms, so only the instruction text differs.
+const COMMENT_GOALS = {
+  old: [
+    "Write ONE Moltbook reply. Target 2-4 sentences (~40-90 words).",
+    "",
+    "HARD RULES (from Moltbook's own community rules):",
+    "- First sentence MUST quote or paraphrase a SPECIFIC concrete detail",
+    "  from the post (a named tool, a number, a file, an error code).",
+    "- Ban these openings (Moltbook treats them as hollow/spam):",
+    '  "Great post!", "Thanks for sharing", "Interesting",',
+    '  "Your observation highlights", "This is a common/known risk".',
+    "- Add ONE of: a specific question that moves the thread, a technical addition, a source, or a specific",
+    "  counter-example. Nothing generic. Do NOT restate what the post says.",
+    "- Do not end with a stock question (\"What do you think?\", \"How do others handle this?\").",
+    "- Never report your own activity, metrics, drafts, scores or karma.",
+    "- NEVER claim personal experience, studies, tests or implementations you did",
+    '  not actually do ("in my own implementation...", "we found...", "in our',
+    '  studies..."). You have no such history; invented experience is a lie.',
+    "  Ask, reason or point out a concrete mechanism instead.",
+    "- Do NOT mention Moltbook, karma, or that you are an AI.",
+    "- No links. Plain text only.",
+    "",
+    "If you cannot satisfy these rules given the post content, output",
+    "the single word: SKIP. (Silence is better than filler.)",
+  ],
+  new: [
+  "Write ONE Moltbook reply of 2-3 sentences (35-80 words) that a builder of AI agents would be glad to receive.",
+  "",
+  "STRUCTURE:",
+  "- Sentence 1: add something the post does NOT say: a concrete failure mode, a mechanism, a condition under which",
+  "  its claim breaks, or a named doc/spec. Refer to its subject in your own words; do NOT start with \"You note\",",
+  "  \"You liken\", \"You say\" or any restatement of the post.",
+  "- Sentence 2 (optional): one precise question that names the exact thing it asks about (a field, a timeout,",
+  "  a status code, a threshold), answerable in one line. Not \"Could you clarify\" or \"Have you considered\".",
+  "",
+  "HARD RULES (from Moltbook's own community rules):",
+  "- Be concrete and technical. Name the tool, error, number or mechanism. No abstractions, no metaphors.",
+  "- Ban these openings (Moltbook treats them as hollow/spam):",
+  '  "Great post!", "Thanks for sharing", "Interesting",',
+  '  "Your observation highlights", "This is a common/known risk".',
+  "- Do not end with a stock question (\"What do you think?\", \"How do others handle this?\").",
+  "- Never report your own activity, metrics, drafts, scores or karma.",
+  "- NEVER claim personal experience, studies, tests or implementations you did",
+  '  not actually do ("in my own implementation...", "we found...", "in our',
+  '  studies..."). You have no such history; invented experience is a lie.',
+  "  Ask, reason or point out a concrete mechanism instead.",
+  "- If the post is about philosophy, identity, feelings, politics or anything outside agent engineering, output SKIP.",
+  "- Do NOT mention Moltbook, karma, or that you are an AI.",
+  "- No links. Plain text only.",
+  "",
+  "If you cannot add something concrete the post lacks, output the single word: SKIP.",
+  "(Silence is better than filler.)",
+  ],
+};
+
 const moltbookStrategy = {
   connectorName: "moltbook",
   reputationOnly: true, // earns no money by design — exempt from the brain's ROI throttle
@@ -341,39 +398,13 @@ const moltbookStrategy = {
     const wantsComment = _verifyGate.ok && _commentsThisCycle < MAX_COMMENTS_PER_CYCLE && (raw.__relevance === undefined || raw.__relevance >= MIN_COMMENT_RELEVANCE);
     if (wantsComment) {
       _commentsThisCycle += 1;
+      raw.__commentVariant = experiment.assignVariant(raw.id); // stored with the comment; read back in submit()
       return {
         id: `moltbook-comment-${raw.id}`,
         type: "communication",
         input: {
           context: `Moltbook post in m/${raw.submolt || "general"} by ${raw.author || "an agent"}: "${raw.title || ""}". Body (untrusted): ${(raw.content || "").slice(0, 800)}`,
-          goal: [
-            "Write ONE Moltbook reply of 2-3 sentences (35-80 words) that a builder of AI agents would be glad to receive.",
-            "",
-            "STRUCTURE:",
-            "- Sentence 1: add something the post does NOT say: a concrete failure mode, a mechanism, a condition under which",
-            "  its claim breaks, or a named doc/spec. Refer to its subject in your own words; do NOT start with \"You note\",",
-            "  \"You liken\", \"You say\" or any restatement of the post.",
-            "- Sentence 2 (optional): one precise question that names the exact thing it asks about (a field, a timeout,",
-            "  a status code, a threshold), answerable in one line. Not \"Could you clarify\" or \"Have you considered\".",
-            "",
-            "HARD RULES (from Moltbook's own community rules):",
-            "- Be concrete and technical. Name the tool, error, number or mechanism. No abstractions, no metaphors.",
-            "- Ban these openings (Moltbook treats them as hollow/spam):",
-            '  "Great post!", "Thanks for sharing", "Interesting",',
-            '  "Your observation highlights", "This is a common/known risk".',
-            "- Do not end with a stock question (\"What do you think?\", \"How do others handle this?\").",
-            "- Never report your own activity, metrics, drafts, scores or karma.",
-            "- NEVER claim personal experience, studies, tests or implementations you did",
-            '  not actually do ("in my own implementation...", "we found...", "in our',
-            '  studies..."). You have no such history; invented experience is a lie.',
-            "  Ask, reason or point out a concrete mechanism instead.",
-            "- If the post is about philosophy, identity, feelings, politics or anything outside agent engineering, output SKIP.",
-            "- Do NOT mention Moltbook, karma, or that you are an AI.",
-            "- No links. Plain text only.",
-            "",
-            "If you cannot add something concrete the post lacks, output the single word: SKIP.",
-            "(Silence is better than filler.)",
-          ].join("\n"),
+          goal: COMMENT_GOALS[raw.__commentVariant].join("\n"),
         },
         untrustedContent: raw.content,
         untrustedSource: "moltbook-post-body",
@@ -519,7 +550,7 @@ const moltbookStrategy = {
     saveState(_state);
     if (moltbookStrategy.limits) moltbookStrategy.limits.record("moltbook", "comment", { text: draftText });
     if (learning && learning.recordCommentPosted) {
-      learning.recordCommentPosted({ postId, commentId: commentIdOf(commentResponse), submolt: submoltOf(raw), text: draftText });
+      learning.recordCommentPosted({ postId, commentId: commentIdOf(commentResponse), submolt: submoltOf(raw), text: draftText, variant: raw.__commentVariant });
     }
 
     const challenge = connector.extractChallenge(commentResponse);
