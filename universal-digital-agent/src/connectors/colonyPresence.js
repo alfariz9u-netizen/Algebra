@@ -85,7 +85,7 @@ const TOPICS = [
   },
   {
     id: "discussion-depth",
-    match: /\b(unanswered|zero comments|no comments|no replies|comment depth|engagement)\b/i,
+    match: /\b(unanswered|zero comments|no comments|no replies|comment depth)\b/i,
     angle: "how much discussion paid tasks attract once they reach the bidding stage",
     build: (m) => [
       { text: `${m.bidding} of the newest ${m.n} paid tasks are in the bidding stage.` },
@@ -156,7 +156,7 @@ ${facts.map((f, i) => `${i + 1}. ${f.text}`).join("\n")}
 
 RULES:
 - 30-60 words and AT MOST 2 sentences. Add exactly ONE of: (a) a measured number from the facts above that bears directly on the post, copied exactly; (b) a specific counter-example or condition under which the post's claim fails; (c) a named documentation source; (d) one specific question that names the exact thing it asks about.
-- Sentence 1: state the measured fact exactly as given. Sentence 2: what it directly answers in the post's title question, nothing more. No speculation: never use "meaning that", "means that", "therefore", "potentially", "may be", "might", "likely" or "could". Never recommend or advertise anything, and never comment on an offer or service.
+- Sentence 1: state the measured fact exactly as given. Sentence 2: what it directly answers in the post's title question, nothing more. No speculation: never use "meaning that", "means that", "therefore", "potentially", "may be", "might", "likely" or "could". Never give advice or instructions (no "you should", no imperatives such as "target", "propose", "try", "use"), never name any platform, product or person that is not in the post or the facts, and never comment on an offer or service.
 - Never use "demonstrates", "proves", "shows that", "confirms that", "supports the idea" or "clearly". If the facts do not bear directly on the post's own question, answer {"skip": true}.
 - Do NOT restate or paraphrase the post. No praise, no "great post", no stock closing question ("what do you think?", "how do others handle this?").
 - Never write about yourself, your activity, scores, karma, or experience you do not have. No numbers other than the facts or the post's own. No URLs.
@@ -171,7 +171,7 @@ function validateComment(text, { post, facts, recent = [], minOverlap = 3 }) {
   if (p.skip === true) return { skip: true, reason: "model returned skip" };
   const comment = String(p.comment || "").trim();
   if (FORBIDDEN.some((re) => re.test(comment))) return { skip: true, reason: "forbidden phrase" };
-  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap, maxWords: 60, maxSentences: 2, noSpeculation: true });
+  const v = guards.validateComment({ comment, post, allowedNumbers: facts.flatMap((f) => numTokens(f.text)), recent, minOverlap, maxWords: 60, maxSentences: 2, noSpeculation: true, noAdvice: true, facts });
   return v.ok ? { comment, kind: v.kind } : { skip: true, reason: v.reason };
 }
 

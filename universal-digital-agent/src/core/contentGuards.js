@@ -90,6 +90,8 @@ const TEMPLATE_QUESTION =
 // Inference language: a comment must state what was measured, not conclude beyond it (a count of "test" colonies says nothing about free vs paid ones).
 // Inference hedges: a comment may state the measured fact and what it means for the post's question, not speculate.
 const SPECULATIVE = /\b(meaning that|means that|therefore|thus|hence|as a result|potentially|may be|might|likely|could)\b/i;
+// Advice and recommendations: a comment may state a measured fact, not tell the author what to do.
+const ADVICE = /(?:^|[.!?]\s+)(?:target|propose|try|use|consider|start|make sure|reach out|offer|pitch|bid|apply|submit|build|create|focus|look for|find|ensure|ask|pick|choose|avoid)\b|\b(?:you should|you could|you can|you'll|you will|i recommend|i suggest|your first|without any upfront)\b/i;
 const OVERCLAIM = /\b(demonstrat\w*|prove[sd]?|proving|proven|proof|confirms? that|shows? that|indicat(?:es?|ing) that|(?:supports?|supporting) the (?:idea|claim|view|notion|hypothesis)|this suggests|clearly|undeniabl\w*|evidently|orthogonal)\b/i;
 const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|tests?|runs?|studies)\b|\bwe (found|measured|tested|saw|observed|ran)\b|\bI (tested|measured|ran|built|implemented)\b/i;
 const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
@@ -114,7 +116,7 @@ function endsInTemplateQuestion(text) {
  * allowedNumbers: numbers the comment may cite (measured facts + numbers that appear in the post).
  * Returns { ok:true, kind } or { ok:false, reason }.
  */
-function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2, maxWords = 130, maxSentences = null, noSpeculation = false } = {}) {
+function validateComment({ comment, post = {}, allowedNumbers = [], recent = [], minOverlap = 2, maxWords = 130, maxSentences = null, noSpeculation = false, noAdvice = false, facts = [] } = {}) {
   const c = String(comment || "").trim();
   const postText = `${post.title || ""}\n${post.body || ""}`;
   const w = c.split(/\s+/).filter(Boolean).length;
@@ -130,6 +132,13 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [],
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
+  if (noAdvice) {
+    if (ADVICE.test(c)) return { ok: false, reason: "gives advice instead of stating a measured fact" };
+    // A proper noun (platform, product, person) that neither the post nor the facts contain is an invention or an advert.
+    const known = `${postText}\n${facts.map((f) => f.text || f).join("\n")}`.toLowerCase();
+    const caps = (c.match(/(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{3,}\b/g) || []).find((w) => !known.includes(w.toLowerCase()));
+    if (caps) return { ok: false, reason: `names something the post and facts do not: ${caps}` };
+  }
   if (noSpeculation && SPECULATIVE.test(c)) return { ok: false, reason: "speculates beyond the measured fact" };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
   if (containment(c, postText) >= 0.3) return { ok: false, reason: "paraphrases the post" };
@@ -171,5 +180,5 @@ function validatePostText({ title, body, recent = [] } = {}) {
 
 module.exports = {
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
-  similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
+  similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };
