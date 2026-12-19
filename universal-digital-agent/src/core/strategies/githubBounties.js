@@ -42,6 +42,12 @@
  * does, so it gets the same values that were used to build the goal text.
  */
 
+const restrictedRepos = new Set();
+function isCommentRestriction(err) {
+  const msg = String((err && err.message) || err || "");
+  return /\b422\b/.test(msg) && /(restricted|limited) to (prior )?collaborators|interactions? (are |is )?(restricted|limited)|collaborators? only/i.test(msg);
+}
+
 const MIN_BOUNTY_USD = Number(process.env.GITHUB_BOUNTY_MIN_USD || 20);
 
 const MAX_BOUNTY_USD = Number(process.env.GITHUB_BOUNTY_MAX_USD) > 0 ? Number(process.env.GITHUB_BOUNTY_MAX_USD) : 5000;
@@ -139,9 +145,16 @@ const githubBountiesStrategy = {
   discover: async (connector) => {
     // "💎" is the emoji Algora's bot uses in its bounty badge comment.
     const issues = await connector.searchIssues('is:issue is:open "💎" in:comments', { limit: 20 });
+    // Repos that already refused us ("interactions limited to collaborators", 422) are skipped outright: every other
+    // issue in the same repo would be refused the same way, after a paid model call each.
+    const usable = issues.filter((issue) => {
+      const { owner, repo } = extractRepoIdentity(issue);
+      return !(owner && repo && restrictedRepos.has(`${owner}/${repo}`.toLowerCase()));
+    });
+    if (usable.length < issues.length) console.log(`[github] ${issues.length - usable.length} issue(s) skipped: repo restricts comments to collaborators.`);
     // Attach the parsed bounty amount so toOpportunity doesn't need to
     // re-fetch anything.
-    return issues.map((issue) => ({ ...issue, _bountyUsd: parseBountyUsd(issue) }));
+    return usable.map((issue) => ({ ...issue, _bountyUsd: parseBountyUsd(issue) }));
   },
 
   toOpportunity: (raw) => ({
@@ -212,8 +225,17 @@ const githubBountiesStrategy = {
         `Could not determine issue number for issue id=${raw.id} (owner=${owner}, repo=${repo}) — skipping comment.`
       );
     }
-    return connector.createIssueComment(owner, repo, number, commentText);
+    return Promise.resolve(connector.createIssueComment(owner, repo, number, commentText)).catch((err) => {
+      // GitHub 422 "...limited/restricted to collaborators": remember the REPO (in memory; lost on restart, which costs at most one
+      // refused comment per repo) so the other issues in it are never drafted.
+      if (isCommentRestriction(err)) {
+        restrictedRepos.add(`${owner}/${repo}`.toLowerCase());
+        console.warn(`[github] ${owner}/${repo} restricts comments to collaborators; skipping this repo from now on.`);
+      }
+      throw err;
+    });
   },
 };
 
+githubBountiesStrategy._restrictedRepos = restrictedRepos; // exposed for tests
 module.exports = githubBountiesStrategy;

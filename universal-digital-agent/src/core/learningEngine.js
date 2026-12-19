@@ -34,6 +34,8 @@ function classifyError(err) {
   // moltJobs 409 WRONG_PARTICIPATION_MODE ("This job is a bounty. Just submit your result; the first valid submission wins"):
   // the listing takes no bids at all, so re-bidding it can never work. Per listing only — never a reason to open the circuit.
   if (/WRONG_PARTICIPATION_MODE|job is a bounty|participation mode/i.test(msg)) return { kind: "listing_defect", retryable: false, perListing: true };
+  // GitHub 422 "interactions limited to collaborators": this repo will never take our comment (per listing; the strategy also remembers the repo).
+  if (/\b422\b/.test(msg) && /(restricted|limited) to (prior )?collaborators|interactions? (are |is )?(restricted|limited)|collaborators? only/i.test(msg)) return { kind: "listing_defect", retryable: false, perListing: true };
   if (/CREDENTIAL_REQUIRED|NOT_SUPPORTED|NOT_CONNECTED|does not support/i.test(msg)) return { kind: "config", retryable: false, perListing: false };
   // The platform itself is gone / the runtime is missing a dependency: retrying every cycle can never work
   // until a human changes something, so treat it like a config problem (long backoff), NOT as a bad listing.
@@ -50,7 +52,7 @@ function classifyError(err) {
 
 const POLICY = {
   config: { threshold: 2, baseMs: 7200000, capMs: 86400000 },
-  platform_down: { threshold: 2, baseMs: 1800000, capMs: 21600000 },
+  platform_down: { threshold: 2, baseMs: 1800000, capMs: 86400000 }, // 24h cap: openTask's deployment was deleted (48 failures in a week); one probe a day is enough
   auth: { threshold: 2, baseMs: 7200000, capMs: 86400000 },
   rate_limit: { threshold: 3, baseMs: 120000, capMs: 1800000 },
   transient: { threshold: 3, baseMs: 300000, capMs: 3600000 },
