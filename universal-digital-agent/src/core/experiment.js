@@ -48,9 +48,9 @@ function diffInterval(k1, n1, k2, n2) {
  * comments: the learning engine's reputation.comments entries ({variant?, score: number|null, ...}).
  * "Positive" = a score above zero (somebody upvoted or replied). Unscored comments are counted separately and never guessed.
  */
-function compareVariants(comments = []) {
+function compareVariants(comments = [], assigned = {}) {
   const arms = {};
-  for (const v of VARIANTS) arms[v] = { posted: 0, scored: 0, positive: 0, scoreSum: 0 };
+  for (const v of VARIANTS) arms[v] = { assigned: Number(assigned && assigned[v]) || 0, posted: 0, scored: 0, positive: 0, scoreSum: 0 };
   let legacy = 0;
   for (const c of comments) {
     if (!c || !VARIANTS.includes(c.variant)) { legacy += 1; continue; }
@@ -83,8 +83,13 @@ const pct = (x) => (x == null ? "—" : `${(x * 100).toFixed(1)}%`);
 /** Arabic report block for the private daily report. Says plainly when there is no verdict yet. */
 function formatReport(cmp) {
   const { arms, legacy, enough, minPerArm, verdict, difference } = cmp;
-  const line = (name, a) => `- ${name}: ${a.posted} منشور، ${a.scored} مُقاس، إيجابي ${a.positive} (${pct(a.rate)}${a.ci ? `، المجال ${pct(a.ci.lo)}–${pct(a.ci.hi)}` : ""})`;
+  const line = (name, a) => `- ${name}: أُسند ${a.assigned}، ${a.posted} منشور، ${a.scored} مُقاس، إيجابي ${a.positive} (${pct(a.rate)}${a.ci ? `، المجال ${pct(a.ci.lo)}–${pct(a.ci.hi)}` : ""})`;
   const out = ["تجربة تعليمات التعليقات (Moltbook)", line("القديمة", arms.old), line("الجديدة", arms.new)];
+  const drawn = arms.old.assigned + arms.new.assigned;
+  if (drawn >= 10) {
+    const rate = (a) => (a.assigned ? a.posted / a.assigned : null);
+    out.push(`- نسبة ما وصل إلى النشر من المُسنَد: القديمة ${pct(rate(arms.old))}، الجديدة ${pct(rate(arms.new))} (فرق كبير هنا يعني أن إحدى التعليمات تُرفض أكثر قبل النشر، فتتحيّز المقارنة)`);
+  }
   if (legacy) out.push(`- تعليقات قبل التجربة (بلا وسم، خارج المقارنة): ${legacy}`);
   if (!enough) {
     out.push(`- الحكم: لا بيانات كافية. لا حكم قبل ${minPerArm} تعليقاً مُقاساً في كل ذراع (الأقل الآن: ${Math.min(arms.old.scored, arms.new.scored)}).`);

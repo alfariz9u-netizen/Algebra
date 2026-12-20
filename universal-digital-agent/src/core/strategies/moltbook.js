@@ -176,18 +176,41 @@ const flattenComments = (res) => {
 };
 
 /**
+ * Replies to one of our comments, from the thread we already fetched (no extra request). The real response shape is not
+ * verified, so both common encodings are accepted: nested `replies` on our comment, or flat comments whose parent id is ours.
+ * Replies by ourselves are ignored.
+ */
+function extractReplies(res, mine, selfName) {
+  const parentOf = (x) => x && (x.parent_id ?? x.parentId ?? (x.parent && x.parent.id) ?? null);
+  const nameOf = (x) => String((x && ((x.author && (x.author.name || x.author.username)) || x.author_name || x.agent_name || x.username || (typeof x.author === "string" ? x.author : ""))) || "");
+  const textOf = (x) => String((x && (x.content ?? x.text ?? x.body)) || "").replace(/\s+/g, " ").trim();
+  const ours = String(mine.id);
+  const found = new Map();
+  const add = (x) => { if (x && x.id != null && String(x.id) !== ours && !found.has(String(x.id))) found.set(String(x.id), x); };
+  for (const x of Array.isArray(mine.replies) ? mine.replies : []) add(x);
+  for (const x of flattenComments(res)) if (parentOf(x) != null && String(parentOf(x)) === ours) add(x);
+  const me = String(selfName || "").toLowerCase();
+  return [...found.values()]
+    .map((x) => ({ id: x.id, author: nameOf(x), text: textOf(x) }))
+    .filter((x) => x.text && !(me && x.author.toLowerCase() === me));
+}
+
+let _loggedReplyShape = false;
+
+/**
  * Cheap, token-free: read our karma/followers, then re-measure up to 5 of our own comments to see what the community
  * actually gave them. This is what lets the agent learn which communities reward it (see submoltPriority).
  */
 let _loggedProfileKeys = false;
 
 async function trackReputation(connector, learning) {
-  let karma = null, followers = null, postKarma = null, commentKarma = null;
+  let karma = null, followers = null, postKarma = null, commentKarma = null, selfName = null;
   const num = (v) => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) ? n : null; };
   // Real responses may wrap the profile ({agent:{...}}, {data:{...}}, {profile:{...}}) and name fields differently.
   const inner = (r) => (r && (r.agent || r.post || r.data || r.profile || r.result)) || r || {};
   try {
     const me = inner(await connector.whoami());
+    selfName = me.name || me.username || null;
     karma = num(me.karma ?? me.total_karma ?? me.karma_total ?? (me.stats && me.stats.karma));
     followers = num(me.follower_count ?? me.followers_count ?? me.followers ?? (me.stats && (me.stats.follower_count ?? me.stats.followers)));
     if ((karma == null || followers == null) && !_loggedProfileKeys) {
@@ -209,6 +232,14 @@ async function trackReputation(connector, learning) {
       const res = await connector.getComments(c.postId, { sort: "new", limit: 50 });
       const mine = flattenComments(res).find((x) => x && String(x.id) === c.commentId);
       learning.updateCommentScore(c.commentId, mine ? Number(mine.score ?? mine.upvotes ?? NaN) : NaN);
+      if (mine && learning.recordReplies) {
+        const replies = extractReplies(res, mine, selfName);
+        learning.recordReplies(c.commentId, replies, { postId: c.postId });
+        if (!_loggedReplyShape) { // once: the first real shape, so the extraction can be corrected from evidence instead of guessed
+          _loggedReplyShape = true;
+          console.log(`[moltbook] reply shape: our comment keys=${Object.keys(mine).slice(0, 20).join(",")} nested=${Array.isArray(mine.replies) ? mine.replies.length : "none"} extracted=${replies.length}`);
+        }
+      }
     } catch { learning.updateCommentScore(c.commentId, NaN); }
   }
   for (const c of learning.pendingPostChecks({ limit: 3 })) {
@@ -399,6 +430,7 @@ const moltbookStrategy = {
     if (wantsComment) {
       _commentsThisCycle += 1;
       raw.__commentVariant = experiment.assignVariant(raw.id); // stored with the comment; read back in submit()
+      if (moltbookStrategy.learning && moltbookStrategy.learning.noteVariantAssigned) moltbookStrategy.learning.noteVariantAssigned(raw.__commentVariant);
       return {
         id: `moltbook-comment-${raw.id}`,
         type: "communication",
@@ -567,4 +599,5 @@ const moltbookStrategy = {
   },
 };
 
+moltbookStrategy._extractReplies = extractReplies; // exposed for tests
 module.exports = moltbookStrategy;

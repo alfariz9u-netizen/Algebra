@@ -24,10 +24,19 @@ async function buildDailyReport({ agent, colony = null, presence = null, now = D
   lines.push(`- الكارما: ${fmt(rep && rep.karma)}${rep && rep.karmaDelta24h != null ? ` (${sign(rep.karmaDelta24h)} خلال 24 ساعة)` : ""} | المتابعون: ${fmt(rep && rep.followers)}${rep && rep.followersDelta24h != null ? ` (${sign(rep.followersDelta24h)})` : ""}`);
   lines.push(`- منشورات آخر 24 ساعة: ${lim.count("moltbook", "post", DAY)} (الحد ${lim.caps.moltbookPostsPerWeek}/أسبوع) | تعليقات: ${lim.count("moltbook", "comment", DAY)} (الحد ${lim.caps.moltbookCommentsPerDay}/يوم)`);
   lines.push(`- أفضل تفاعل: ${rep && rep.bestTopics && rep.bestTopics.length ? rep.bestTopics.map((b) => `${b.name} (${b.avgScore})`).join("، ") : "لا بيانات كافية"}${rep && rep.avgPostScore != null ? ` | متوسط درجة المنشور ${rep.avgPostScore}` : ""}`);
-  lines.push("- الردود الواردة: غير متاح (الوكيل لا يقرأ إشعارات Moltbook بعد؛ الواجهة لم تُفحص)");
+  try {
+    const rr = agent.learning && agent.learning.repliesReport ? agent.learning.repliesReport() : null;
+    if (!rr || !rr.checked) {
+      lines.push("- الردود الواردة على تعليقاتنا: لم تُقرأ بعد (لم تُعد قراءة أي نقاش منذ التفعيل)");
+    } else {
+      lines.push(`- الردود الواردة على تعليقاتنا (7 أيام): ${rr.recent} ردّاً على ${rr.commentsWithReplies} تعليق (الإجمالي المحفوظ ${rr.total})`);
+      for (const x of rr.samples) lines.push(`  • ${x.author || "؟"}: ${x.text}`);
+    }
+  } catch { lines.push("- الردود الواردة: تعذّر حسابها"); }
   try {
     const comments = agent.learning && agent.learning._rep ? agent.learning._rep().comments : [];
-    lines.push(experiment.formatReport(experiment.compareVariants(comments)));
+    const rep = agent.learning && agent.learning._rep ? agent.learning._rep() : {};
+    lines.push(experiment.formatReport(experiment.compareVariants(comments, rep.variantAssigned)));
   } catch { /* experiment block is optional */ }
   lines.push("- إجراءات إشرافية: غير متاح (لا مصدر قراءة معروف)");
   lines.push("");
@@ -40,7 +49,10 @@ async function buildDailyReport({ agent, colony = null, presence = null, now = D
   lines.push(`- الكارما: ${fmt(me && me.karma)}${me ? "" : " (قراءة الحساب فشلت أو الواجهة غير مؤكدة)"}`);
   lines.push(`- المرحلة: ${!st || !st.authOkAt ? "لم يتم التحقق من المصادقة بعد" : (lim.state.colonyPostsNotBefore && now < lim.state.colonyPostsNotBefore ? "تعليقات وردود فقط" : "النشر مسموح ضمن الحدود")}`);
   lines.push(`- منشورات آخر 24 ساعة: ${lim.count("colony", "post", DAY)} | تعليقات آخر 7 أيام: ${lim.count("colony", "comment", 7 * DAY)} (الحد ${lim.caps.colonyCommentsPerWeek}/أسبوع) | النسبة المطلوبة ${lim.caps.ratio}:1`);
-  lines.push(`- الإشعارات/الردود: ${st && st.inbox ? (st.inbox.count != null ? `${st.inbox.count} عنصر` : `غير متاح (${st.inbox.error || "?"})`) : "لم تُقرأ بعد"}`);
+  lines.push(`- الإشعارات/الردود: ${st && st.inbox ? (st.inbox.count != null ? `${st.inbox.count} عنصر${st.inbox.byType ? ` (${Object.entries(st.inbox.byType).map(([k, n]) => `${k}: ${n}`).join("، ")})` : ""}` : `غير متاح (${st.inbox.error || "?"})`) : "لم تُقرأ بعد"}`);
+  if (st && st.inbox && Array.isArray(st.inbox.samples)) for (const x of st.inbox.samples) lines.push(`  • ${x.type}${x.from ? ` من ${x.from}` : ""}: ${x.text}`);
+  const why = presence && typeof presence.skipReport === "function" ? presence.skipReport(2) : [];
+  lines.push(why.length ? `- أسباب عدم النشر/التعليق (آخر يومين UTC):\n${why.slice(0, 6).map((w) => `  • ${w.reason} ×${w.n}`).join("\n")}` : "- أسباب عدم النشر/التعليق: لا فحوص مسجّلة بعد");
   lines.push(`- إجراءات إشرافية: ${me && (me.status || me.suspended != null || me.banned != null) ? JSON.stringify({ status: me.status, suspended: me.suspended, banned: me.banned }) : "غير متاح"}`);
   lines.push("");
 
