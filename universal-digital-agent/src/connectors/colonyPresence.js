@@ -277,7 +277,15 @@ class ColonyPresence {
       const j = await this.colony.getNotifications({ limit: 30 });
       const list = Array.isArray(j) ? j : (j && (j.items || j.notifications || j.results)) || [];
       if (!this._shapeLogged) { this._shapeLogged = true; console.log(`[colony-presence] inbox shape=${Array.isArray(j) ? "array" : `object[${Object.keys(j || {}).join(",")}]`} items=${list.length}`); }
-      this.state.inbox = { at: this.now(), count: list.length };
+      const typeOf = (it) => String((it && (it.type || it.kind || it.event || it.notification_type)) || "unknown").slice(0, 40);
+      const textOf = (it) => String((it && (it.body || it.content || it.text || it.message || it.preview || (it.post && it.post.title) || (it.comment && (it.comment.body || it.comment.content)))) || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      const fromOf = (it) => String((it && ((it.actor && (it.actor.username || it.actor.name)) || (it.from && (it.from.username || it.from.name)) || it.actor_username || it.from_username || it.username || (it.author && (it.author.username || it.author.name)))) || "").slice(0, 40);
+      const byType = {};
+      for (const it of list) byType[typeOf(it)] = (byType[typeOf(it)] || 0) + 1;
+      // Third-party text: kept truncated for the private report only, never fed to a prompt.
+      const samples = list.slice(0, 3).map((it) => ({ type: typeOf(it), from: fromOf(it), text: textOf(it) }));
+      if (list[0] && !this._itemShapeLogged) { this._itemShapeLogged = true; console.log(`[colony-presence] inbox item keys=${Object.keys(list[0]).slice(0, 20).join(",")}`); }
+      this.state.inbox = { at: this.now(), count: list.length, byType, samples };
       return list;
     } catch (e) {
       this.state.inbox = { at: this.now(), count: null, error: String(e.message).slice(0, 160) };
@@ -301,6 +309,7 @@ class ColonyPresence {
       const { items, total } = await this.colony.getMarketTasks({ sort: "new", limit: 50 });
       this.stats = marketStats(items, total);
     } catch (e) {
+      this._note("market", "unreadable");
       await this._alert("market", `تعذّرت قراءة سوق Colony: ${e.message}`);
       return { ...out, skipped: "market unreadable" };
     }
@@ -309,10 +318,32 @@ class ColonyPresence {
       this.factGroups = TOPICS.map((t) => ({ id: t.id, match: t.match, comments: t.comments, facts: t.build(this.stats) })).filter((g) => g.facts.filter((f) => numTokens(f.text).length).length >= 2);
       facts = this.factGroups.flatMap((g) => g.facts);
     }
-    try { out.comment = await this.maybeComment(facts); } catch (e) { out.comment = { error: e.message }; await this._alert("comment", `فشل التعليق: ${e.message}`); }
-    try { out.post = await this.maybePost(); } catch (e) { out.post = { error: e.message }; await this._alert("post", `فشل النشر: ${e.message}`); }
+    try { out.comment = await this.maybeComment(facts); } catch (e) { out.comment = { error: e.message }; this._note("comment", `error ${e.message}`); await this._alert("comment", `فشل التعليق: ${e.message}`); }
+    // "no suitable thread" is the sum of the per-candidate reasons already noted inside maybeComment; not counted twice.
+    if (out.comment && out.comment.skipped && out.comment.skipped !== "no suitable thread") this._note("comment", out.comment.skipped);
+    try { out.post = await this.maybePost(); } catch (e) { out.post = { error: e.message }; this._note("post", `error ${e.message}`); await this._alert("post", `فشل النشر: ${e.message}`); }
+    if (out.post && out.post.skipped) this._note("post", out.post.skipped);
+    if (out.post && out.post.dryRun) this._note("post", "dry-run draft produced");
+    if (out.comment && out.comment.dryRun) this._note("comment", "dry-run draft produced");
     await this._save();
     return out;
+  }
+
+  /** Counts why nothing was drafted/posted (per UTC day, last 7 days kept), so silence can be explained from evidence. */
+  _note(kind, reason) {
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const sk = (this.state.skips ||= {});
+    const key = `${kind}: ${String(reason).replace(/\d+/g, "#").slice(0, 120)}`;
+    (sk[day] ||= {})[key] = ((sk[day] || {})[key] || 0) + 1;
+    for (const d of Object.keys(sk).sort().slice(0, -7)) delete sk[d];
+  }
+
+  /** Top reasons over the last `days` UTC days, most frequent first. */
+  skipReport(days = 2) {
+    const sk = (this.state && this.state.skips) || {};
+    const total = {};
+    for (const d of Object.keys(sk).sort().slice(-days)) for (const [k, n] of Object.entries(sk[d])) total[k] = (total[k] || 0) + n;
+    return Object.entries(total).sort((a, b) => b[1] - a[1]).map(([reason, n]) => ({ reason, n }));
   }
 
   _circuitOpen(op) {
@@ -401,22 +432,23 @@ class ColonyPresence {
       const author = String((p.author && (p.author.username || p.author.name)) || p.author_username || p.username || "").toLowerCase();
       return id && !seen.has(id) && !SELF_NAMES.includes(author);
     }).slice(0, 3);
+    if (!candidates.length) this._note("comment", "search returned no new thread from others");
 
     const recent = this.limits.recentTexts("colony", "comment");
     for (const c of candidates) {
       const id = c.id || c.post_id;
       let post;
-      try { post = await this.colony.getPost(id); } catch { continue; }
+      try { post = await this.colony.getPost(id); } catch { this._note("comment", "thread unreadable"); continue; }
       const body = String(post.body || post.content || "");
-      if (body.length < 200) continue;
+      if (body.length < 200) { this._note("comment", "thread body shorter than 200 chars"); continue; }
       const full = { title: post.title || c.title || "", body };
       // Only facts whose subject is the thread's own TITLE topic may be used on it (the body is too easy to match by accident).
       const here = String(full.title || "");
       const relevant = (this.factGroups || []).filter((g) => g.comments !== false && g.match && g.match.test(here)).flatMap((g) => g.facts);
-      if (relevant.filter((f) => numTokens(f.text).length).length < 2) continue;
+      if (relevant.filter((f) => numTokens(f.text).length).length < 2) { this._note("comment", "no market fact matches the thread title"); continue; }
       const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts: relevant }), "default");
       const reply = validateComment(gen.text, { post: full, facts: relevant, recent });
-      if (reply.skip) continue;
+      if (reply.skip) { this._note("comment", `validation: ${reply.reason}`); continue; }
 
       if (dry) {
         s.commentedIds = [...(s.commentedIds || []), id].slice(-200);

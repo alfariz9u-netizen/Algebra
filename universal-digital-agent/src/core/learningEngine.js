@@ -351,6 +351,60 @@ class LearningEngine {
       .slice(0, limit);
   }
 
+  /**
+   * Replies other agents left under OUR comments. Called every time we re-read a tracked comment's thread (no extra API
+   * calls). `replies` may be empty: the call itself records that we looked, so "0 replies" is distinguishable from "never
+   * checked". Texts are untrusted third-party content: stored truncated, for the private report, never executed.
+   * Returns the number of replies not seen before.
+   */
+  recordReplies(commentId, replies = [], { postId = null } = {}) {
+    this._sync();
+    const r = this._rep();
+    if (!Array.isArray(r.replies)) r.replies = [];
+    r.replyChecks = (r.replyChecks || 0) + 1;
+    const known = new Set(r.replies.map((x) => x.id));
+    let added = 0;
+    for (const x of replies) {
+      const id = x && x.id != null ? String(x.id) : null;
+      if (!id || known.has(id)) continue;
+      known.add(id);
+      r.replies.push({ id, commentId: String(commentId), postId: postId == null ? null : String(postId), author: String(x.author || "").slice(0, 60), text: String(x.text || "").slice(0, 400), seenAt: this._now() });
+      added += 1;
+    }
+    if (r.replies.length > 200) r.replies = r.replies.slice(-200);
+    const mine = r.comments.find((c) => c.commentId === String(commentId));
+    if (mine) mine.replyCount = r.replies.filter((x) => x.commentId === String(commentId)).length;
+    this._persist();
+    return added;
+  }
+
+  /** What the community said back, for the daily report. `checked` is false until at least one thread re-read happened. */
+  repliesReport({ sinceMs = 7 * 24 * 3600 * 1000, sample = 3 } = {}) {
+    this._sync();
+    const r = this._rep();
+    const all = Array.isArray(r.replies) ? r.replies : [];
+    const cutoff = this._now() - sinceMs;
+    const recent = all.filter((x) => x.seenAt >= cutoff);
+    const repliedComments = new Set(recent.map((x) => x.commentId));
+    return {
+      checked: (r.replyChecks || 0) > 0,
+      total: all.length,
+      recent: recent.length,
+      commentsWithReplies: repliedComments.size,
+      samples: recent.slice(-sample).map((x) => ({ author: x.author, text: x.text.slice(0, 160) })),
+    };
+  }
+
+  /** Counts every time an experiment arm was drawn, so the report can show drawn vs. actually posted per arm. */
+  noteVariantAssigned(variant) {
+    if (!variant) return;
+    this._sync();
+    const r = this._rep();
+    if (!r.variantAssigned || typeof r.variantAssigned !== "object") r.variantAssigned = {};
+    r.variantAssigned[variant] = (r.variantAssigned[variant] || 0) + 1;
+    this._persist();
+  }
+
   updateCommentScore(commentId, score) {
     this._sync();
     const c = this._rep().comments.find((x) => x.commentId === String(commentId));
