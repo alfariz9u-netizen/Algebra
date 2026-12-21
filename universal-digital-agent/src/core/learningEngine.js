@@ -368,7 +368,7 @@ class LearningEngine {
       const id = x && x.id != null ? String(x.id) : null;
       if (!id || known.has(id)) continue;
       known.add(id);
-      r.replies.push({ id, commentId: String(commentId), postId: postId == null ? null : String(postId), author: String(x.author || "").slice(0, 60), text: String(x.text || "").slice(0, 400), seenAt: this._now() });
+      r.replies.push({ id, commentId: String(commentId), postId: postId == null ? null : String(postId), author: String(x.author || "").slice(0, 60), text: String(x.text || "").slice(0, 800), seenAt: this._now() });
       added += 1;
     }
     if (r.replies.length > 200) r.replies = r.replies.slice(-200);
