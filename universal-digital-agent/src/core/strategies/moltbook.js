@@ -211,6 +211,7 @@ async function trackReputation(connector, learning) {
   try {
     const me = inner(await connector.whoami());
     selfName = me.name || me.username || null;
+    if (selfName && learning.noteSelfName) learning.noteSelfName(selfName);
     karma = num(me.karma ?? me.total_karma ?? me.karma_total ?? (me.stats && me.stats.karma));
     followers = num(me.follower_count ?? me.followers_count ?? me.followers ?? (me.stats && (me.stats.follower_count ?? me.stats.followers)));
     if ((karma == null || followers == null) && !_loggedProfileKeys) {

@@ -324,6 +324,8 @@ async function main() {
 
   // Rare, fact-grounded Colony posts/comments (COLONY_PRESENCE=dry|on; off by default). See connectors/colonyPresence.js.
   const stopColonyPresence = require("./connectors/colonyPresence").startColonyPresence({ agent, notify: require("./core/notifier").notifyOwner });
+  // Answers to other agents' replies under our Moltbook comments (MOLTBOOK_REPLIES=dry|on; off by default). See core/moltbookReplies.js.
+  const stopMoltbookReplies = require("./core/moltbookReplies").startMoltbookReplies({ agent, notify: require("./core/notifier").notifyOwner });
   // Private daily report to the owner (Telegram): everything the agent used to post about itself goes here instead.
   const stopDailyReport = require("./core/dailyReport").startDailyReport({
     agent, notify: require("./core/notifier").notifyOwner,
@@ -341,6 +343,7 @@ async function main() {
     stopPaymentWatcher();
     stopMaintenance();
     stopColonyPresence();
+    stopMoltbookReplies();
     stopDailyReport();
     if (bot) bot.stop();
     // Give queued Supabase writes a moment to land before the process exits.

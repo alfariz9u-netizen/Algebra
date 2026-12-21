@@ -331,10 +331,10 @@ class LearningEngine {
     return true;
   }
 
-  recordCommentPosted({ postId, commentId = null, submolt = "general", text = "", variant = null } = {}) {
+  recordCommentPosted({ postId, commentId = null, submolt = "general", text = "", variant = null, kind = null } = {}) {
     this._sync();
     const r = this._rep();
-    r.comments.push({ postId: String(postId), commentId: commentId == null ? null : String(commentId), submolt: String(submolt || "general"), at: this._now(), score: null, checkedAt: 0, ...(variant ? { variant: String(variant) } : {}) });
+    r.comments.push({ postId: String(postId), commentId: commentId == null ? null : String(commentId), submolt: String(submolt || "general"), at: this._now(), score: null, checkedAt: 0, ...(variant ? { variant: String(variant) } : {}), ...(kind ? { kind: String(kind) } : {}) });
     if (r.comments.length > 300) r.comments.splice(0, r.comments.length - 300);
     r.texts.push(String(text).slice(0, 400));
     if (r.texts.length > 30) r.texts.splice(0, r.texts.length - 30);
@@ -376,6 +376,33 @@ class LearningEngine {
     if (mine) mine.replyCount = r.replies.filter((x) => x.commentId === String(commentId)).length;
     this._persist();
     return added;
+  }
+
+  noteSelfName(name) {
+    if (!name) return;
+    this._sync();
+    const r = this._rep();
+    if (r.selfName !== String(name)) { r.selfName = String(name); this._persist(); }
+  }
+
+  /** Replies to answer: not handled yet, recent, and attached to one of OUR top-level comments (never to one of our replies: one answer per branch). */
+  pendingReplies({ maxAgeMs = 48 * 3600 * 1000 } = {}) {
+    this._sync();
+    const r = this._rep();
+    const now = this._now();
+    const byId = new Map(r.comments.map((c) => [c.commentId, c]));
+    return (r.replies || []).filter((x) => !x.handled && now - x.seenAt <= maxAgeMs && byId.has(x.commentId) && (byId.get(x.commentId).kind || "comment") !== "reply");
+  }
+
+  markReplyHandled(replyId, status) {
+    this._sync();
+    const r = this._rep();
+    const x = (r.replies || []).find((y) => y.id === String(replyId));
+    if (!x) return false;
+    x.handled = { status: String(status).slice(0, 80), at: this._now() };
+    if (status === "posted") r.lastReplyAt = this._now();
+    this._persist();
+    return true;
   }
 
   /** What the community said back, for the daily report. `checked` is false until at least one thread re-read happened. */
