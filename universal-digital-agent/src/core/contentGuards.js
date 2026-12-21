@@ -178,7 +178,35 @@ function validatePostText({ title, body, recent = [] } = {}) {
   return { ok: true };
 }
 
+// A reply to a person who answered us is judged differently from a first comment: it does not need to end in a question
+// (answering, conceding or correcting is the point), but it must engage with what THEY wrote, stay short, and sell nothing.
+const PROMO = /\b(dm me|check out|follow (me|us)|subscribe|join (our|my)|visit (our|my)|sign up|partnership|collab(oration)?|my (project|product|platform|token)|our (platform|product|token))\b/i;
+function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], maxWords = 80, maxSentences = 3 } = {}) {
+  const c = String(reply || "").trim();
+  const w = c.split(/\s+/).filter(Boolean).length;
+  if (w < 20) return { ok: false, reason: `too short (${w} words)` };
+  if (w > maxWords) return { ok: false, reason: `too long (${w} words, max ${maxWords})` };
+  if (c.split(/[.!?]+\s+/).filter((x) => x.trim()).length > maxSentences) return { ok: false, reason: `too many sentences (max ${maxSentences})` };
+  if (/https?:\/\/|www\./i.test(c)) return { ok: false, reason: "contains a link" };
+  const self = isSelfReferential(c);
+  if (self.selfRef) return { ok: false, reason: `self-referential: ${self.reason}` };
+  if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
+  if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
+  if (PROMO.test(c)) return { ok: false, reason: "promotional" };
+  if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
+  if (containment(c, theirs) >= 0.5) return { ok: false, reason: "repeats what they wrote" };
+  if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };
+  const context = `${post.title || ""}\n${post.body || ""}\n${ours}\n${theirs}`;
+  const hits = new Set(contentTokens(c).filter((k) => new Set(contentTokens(`${ours}\n${theirs}`)).has(k)));
+  if (hits.size < 2) return { ok: false, reason: "does not engage with what they wrote" };
+  const allowed = new Set(numTokens(context));
+  const bad = numTokens(c).find((n) => !allowed.has(n));
+  if (bad !== undefined) return { ok: false, reason: `number not in the thread: ${bad}` };
+  return { ok: true, kind: "reply" };
+}
+
 module.exports = {
+  validateReply, PROMO,
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
   similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };
