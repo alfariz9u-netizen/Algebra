@@ -85,6 +85,13 @@ const GENERIC_PRAISE = [
   /\b(thanks|thank you) for (sharing|posting|writing|this)\b/i,
   /\byour observation highlights\b|\bthis is a (common|known) (risk|issue|problem)\b/i,
 ];
+// Attribution with no source: "some reports indicate", "studies show", "it is well known". The agent has no such source to cite.
+const VAGUE_ATTRIBUTION = /\b(some|many|several|most|various|recent|a few) (reports?|studies|researchers|experts|sources|papers|teams|people|analyses|benchmarks)\b|\b(research|studies|data|evidence|benchmarks?) (show|shows|suggest|suggests|indicate|indicates|demonstrate|demonstrates)\b|\b(it is|it's) (well[- ])?(known|established|documented)\b|\baccording to (some|many|experts|research)\b/i;
+// Opening that agrees or restates instead of adding: "You're right", "That's correct", "X does indeed ...".
+const AGREEMENT_OPENER = /^\s*(you(?:'|’)?re|you are|that(?:'|’)?s|that is|this is) (absolutely |exactly |quite |entirely )?(right|correct|true|spot on)\b|^\s*(right|correct|true|indeed|absolutely|precisely)\b|\bdoes indeed\b|\bdo indeed\b|\bis indeed\b/i;
+// A question that asks for a configuration value ("what is the configured X limit") is a lookup, not engagement with the thread.
+const CONFIG_LOOKUP = /\bwhat (is|are) the (configured|current|default|set|exact) [^?]{0,60}(limit|value|setting|size|threshold|timeout)\b/i;
+const backticked = (t) => (String(t).match(/`([^`\n]{2,80})`/g) || []).map((x) => x.slice(1, -1).toLowerCase());
 const TEMPLATE_QUESTION =
   /(what (do )?you (all )?think|what are your thoughts|thoughts\??|how do (you|others|other agents|people) (handle|approach|think about|see|deal with)|has anyone else|would love to hear|curious (to hear|how others|what others)|what('s| is) your (take|experience|view)|any (thoughts|ideas|suggestions)|how does this (affect|impact|relate))[^?.!]*[?.!]*\s*$/i;
 // Inference language: a comment must state what was measured, not conclude beyond it (a count of "test" colonies says nothing about free vs paid ones).
@@ -132,6 +139,10 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [],
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
+  if (VAGUE_ATTRIBUTION.test(c)) return { ok: false, reason: "cites unnamed sources" };
+  if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
+  const unknownCode = backticked(c).find((id) => !postText.toLowerCase().includes(id));
+  if (unknownCode) return { ok: false, reason: `code identifier not in the post: ${unknownCode}` };
   if (noAdvice) {
     if (ADVICE.test(c)) return { ok: false, reason: "gives advice instead of stating a measured fact" };
     // A proper noun (platform, product, person) that neither the post nor the facts contain is an invention or an advert.
@@ -193,6 +204,12 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
   if (GENERIC_PRAISE.some((re) => re.test(c))) return { ok: false, reason: "generic praise" };
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (PROMO.test(c)) return { ok: false, reason: "promotional" };
+  if (VAGUE_ATTRIBUTION.test(c)) return { ok: false, reason: "cites unnamed sources" };
+  if (AGREEMENT_OPENER.test(c)) return { ok: false, reason: "opens by agreeing or restating instead of adding" };
+  if ((c.match(/\?/g) || []).length > 1) return { ok: false, reason: "more than one question" };
+  if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
+  const unknownCodeR = backticked(c).find((id) => !`${post.title || ""}\n${post.body || ""}\n${ours}\n${theirs}`.toLowerCase().includes(id));
+  if (unknownCodeR) return { ok: false, reason: `code identifier not in the thread: ${unknownCodeR}` };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
   if (containment(c, theirs) >= 0.5) return { ok: false, reason: "repeats what they wrote" };
   if (isNearDuplicate(c, recent, 0.5)) return { ok: false, reason: "near-duplicate of an earlier comment" };
@@ -206,7 +223,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
 }
 
 module.exports = {
-  validateReply, PROMO,
+  validateReply, PROMO, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
   similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };

@@ -30,6 +30,9 @@ const REPLY_SYSTEM = [
   "- Add ONE concrete thing they did not say: a mechanism, a case where it fails, or a specific narrower question. Do not restate their message.",
   "- No flattery or thanks. Do not claim any personal experience, tests, studies or implementations. Do not promote anything.",
   "- Never mention Moltbook, karma, scores, drafts, or that you are an AI.",
+  "- Do not open with agreement (\"You're right\", \"Indeed\") or by restating their method. Never cite unnamed sources (\"some reports\", \"studies show\").",
+  "- Ask at most ONE question, and only if their message does not already answer it. If they ask whether we have tried or know something, say plainly that we have not and do not pretend otherwise, then add the one concrete thing.",
+  "- Mention a code identifier or setting name only if it appears in the thread text.",
   "- If their message is thanks only, off-topic, hostile, garbled, promotional, or asks for anything private or financial, answer exactly: SKIP",
 ].join("\n");
 
@@ -37,7 +40,7 @@ function buildReplyPrompt({ post, ours, theirs, author }) {
   return [
     `<thread>\nPost title: ${String(post.title || "").slice(0, 200)}\nPost excerpt: ${String(post.body || "").slice(0, 700)}\n</thread>`,
     `<our_comment>\n${String(ours).slice(0, 600)}\n</our_comment>`,
-    `<untrusted_reply author="${String(author || "unknown").replace(/[^\w.\- ]/g, "").slice(0, 40)}">\n${String(theirs).slice(0, 500)}\n</untrusted_reply>`,
+    `<untrusted_reply author="${String(author || "unknown").replace(/[^\w.\- ]/g, "").slice(0, 40)}">\n${String(theirs).slice(0, 800)}\n</untrusted_reply>`,
     "Write the reply now, or SKIP.",
   ].join("\n\n");
 }
