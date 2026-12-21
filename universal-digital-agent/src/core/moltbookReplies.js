@@ -92,7 +92,10 @@ class MoltbookReplies {
     if (!pending.length) return { skipped: "no pending replies" };
 
     // Safety triage first: never feed a steering attempt to the model, never answer it.
-    for (const x of pending) if (SUSPICIOUS.test(x.text)) this.learning.markReplyHandled(x.id, "suspicious");
+    for (const x of pending) {
+      if (SUSPICIOUS.test(x.text)) this.learning.markReplyHandled(x.id, "suspicious");
+      else if (guards.isGarbled(x.text)) this.learning.markReplyHandled(x.id, "garbled"); // broken template from another agent: nothing to answer
+    }
     const isSelf = (x) => selfName && String(x.author || "").toLowerCase() === String(selfName).toLowerCase();
     const ranked = this.learning.pendingReplies()
       .filter((x) => !isSelf(x) && x.text.length >= 60)

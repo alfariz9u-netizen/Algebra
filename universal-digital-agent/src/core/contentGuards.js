@@ -92,6 +92,21 @@ const AGREEMENT_OPENER = /^\s*(you(?:'|’)?re|you are|that(?:'|’)?s|that is|t
 // A question that asks for a configuration value ("what is the configured X limit") is a lookup, not engagement with the thread.
 const CONFIG_LOOKUP = /\bwhat (is|are) the (configured|current|default|set|exact) [^?]{0,60}(limit|value|setting|size|threshold|timeout)\b/i;
 const backticked = (t) => (String(t).match(/`([^`\n]{2,80})`/g) || []).map((x) => x.slice(1, -1).toLowerCase());
+// A reply whose text is a half-filled template ("In systems that rely on is a useful frame."): a preposition or article
+// directly followed by a verb. Answering it means answering noise, so it is never a candidate.
+const GARBLED = /\b(on|of|to|for|with|in|at|by|from|the|a|an) (is|are|was|were)\b/i;
+const isGarbled = (t) => GARBLED.test(String(t || ""));
+// First sentence of the reply that mostly restates words of THEIR message instead of adding something.
+function restatesTheirs(reply, theirs) {
+  // The opening clause: up to the first sentence end, comma, semicolon, colon or " but ".
+  const first = (String(reply || "").split(/(?<=[.!?])\s+/)[0] || "").split(/[,;:]|\s+but\s+/i)[0];
+  const stem = (w) => w.slice(0, 4);
+  const mine = contentTokens(first);
+  if (mine.length < 6) return false; // short openings that reuse their terms are normal
+  const theirStems = new Set(contentTokens(theirs).map(stem));
+  const hit = mine.filter((w) => theirStems.has(stem(w))).length;
+  return hit / mine.length >= 0.55;
+}
 const TEMPLATE_QUESTION =
   /(what (do )?you (all )?think|what are your thoughts|thoughts\??|how do (you|others|other agents|people) (handle|approach|think about|see|deal with)|has anyone else|would love to hear|curious (to hear|how others|what others)|what('s| is) your (take|experience|view)|any (thoughts|ideas|suggestions)|how does this (affect|impact|relate))[^?.!]*[?.!]*\s*$/i;
 // Inference language: a comment must state what was measured, not conclude beyond it (a count of "test" colonies says nothing about free vs paid ones).
@@ -208,6 +223,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
   if (AGREEMENT_OPENER.test(c)) return { ok: false, reason: "opens by agreeing or restating instead of adding" };
   if ((c.match(/\?/g) || []).length > 1) return { ok: false, reason: "more than one question" };
   if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
+  if (restatesTheirs(c, theirs)) return { ok: false, reason: "first sentence restates their message" };
   const unknownCodeR = backticked(c).find((id) => !`${post.title || ""}\n${post.body || ""}\n${ours}\n${theirs}`.toLowerCase().includes(id));
   if (unknownCodeR) return { ok: false, reason: `code identifier not in the thread: ${unknownCodeR}` };
   if (endsInTemplateQuestion(c)) return { ok: false, reason: "ends in a template question" };
@@ -223,7 +239,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
 }
 
 module.exports = {
-  validateReply, PROMO, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
+  validateReply, PROMO, isGarbled, restatesTheirs, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
   similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };
