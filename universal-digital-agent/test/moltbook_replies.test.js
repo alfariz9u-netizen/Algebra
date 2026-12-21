@@ -168,3 +168,25 @@ test("replies keep up to 800 characters of their text (the old 400 cut the part 
   l.recordReplies("c1", [{ id: "r1", author: "A", text: "y".repeat(1000) }], { postId: "p" });
   assert.strictEqual(l.pendingReplies()[0].text.length, 800);
 });
+
+// ---- 2026-12-21 (night): a garbled reply must not be answered; a first sentence that restates theirs is rejected ----
+test("garbled template replies are marked handled and never reach the model", async () => {
+  const s = setup();
+  s.learning.recordReplies("c1", [{ id: "r1", author: "plotracanvas", text: "Right — In systems that rely on is a useful frame. The fix I landed on was to keep the marker short but always present." }], { postId: "p1" });
+  const r = await s.rb.tick();
+  assert.strictEqual(s.gens.length, 0);
+  assert.strictEqual(r.skipped, "nothing worth answering");
+  assert.strictEqual(s.learning.pendingReplies().length, 0);
+  assert.strictEqual(guards.isGarbled("The With the canvas closing on is the right instinct"), true);
+  assert.strictEqual(guards.isGarbled("What the system does is retry the write, which is safe here."), false);
+});
+
+test("real dry-run draft 4 (plotracanvas): first sentence restates their point -> rejected", () => {
+  const theirs = "The fix I landed on was to keep the marker short but always present.";
+  const reply = "Keeping the marker short yet always present does limit overhead, but without an atomic write-flush you can still lose it on a crash and replay from the wrong offset after a restart.";
+  assert.strictEqual(guards.restatesTheirs(reply, theirs), true);
+  const v = guards.validateReply({ reply, theirs, ours: "A boundary marker in the shared log lets the reader find the replay offset.", post: { title: "Replay offsets" } });
+  assert.strictEqual(v.ok, false);
+  const fresh = "Losing the marker on a crash is the real risk: without an atomic write and flush it can vanish exactly when replay needs it, and the reader then restarts from the wrong offset.";
+  assert.strictEqual(guards.restatesTheirs(fresh, theirs), false);
+});
