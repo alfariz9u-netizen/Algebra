@@ -244,3 +244,71 @@ test("TelegramApprovalBot", async (t) => {
     }
   });
 });
+
+// ---- 2026-12-22: /opentask answered "cycle.results is not iterable" whenever the cycle did not run ------------------
+test("manual pipeline command: statuses without results are explained, never crash; auth circuit is reset once for a manual run", async (t) => {
+  const mk = (runCycle, learning) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "uda-telegram-cycle-"));
+    const fakeFetch = makeFakeTelegram();
+    const bot = new TelegramApprovalBot({
+      botToken: "t", persistDir: dataDir, allowedChatIds: "111", fetchImpl: fakeFetch,
+      agent: { dashboard: () => ({}) }, pipelineFactory: () => ({ runCycle, learning }),
+    });
+    const texts = () => fakeFetch.calls.filter((c) => c.method === "sendMessage").map((c) => c.params.text);
+    return { bot, texts, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+  };
+  const strategy = { connectorName: "OpenTask", discoverOperation: "listTasks", submitOperation: "submitBid" };
+
+  await t.test("circuit open for a non-credential reason is reported with the reason and wait time", async () => {
+    const { bot, texts, cleanup } = mk(async () => ({ status: "skipped_circuit_open", kind: "rate_limit", reason: "429", retryAfterMs: 600000 }));
+    try {
+      await bot._runPipelineCycleAndReport(111, strategy);
+      assert.match(texts()[0], /no cycle ran/);
+      assert.match(texts()[0], /rate_limit/);
+      assert.match(texts()[0], /10 min/);
+    } finally { cleanup(); }
+  });
+
+  await t.test("skipped_low_roi / capped / idle_backoff are explained", async () => {
+    for (const [cycle, re] of [[{ status: "skipped_low_roi", reason: "low" }, /expected return too low/], [{ status: "capped", reason: "cap" }, /daily cap/], [{ status: "idle_backoff", idleCycles: 4 }, /nothing new/]]) {
+      const { bot, texts, cleanup } = mk(async () => cycle);
+      try { await bot._runPipelineCycleAndReport(111, strategy); assert.match(texts()[0], re); } finally { cleanup(); }
+    }
+  });
+
+  await t.test("auth circuit open: manual run resets it once and runs the cycle", async () => {
+    const resets = [];
+    let calls = 0;
+    const runCycle = async () => (++calls === 1
+      ? { status: "skipped_circuit_open", kind: "auth", reason: "401", retryAfterMs: 3600000 }
+      : { status: "completed", discovered: 4, accepted: 1, rejected: 3, results: [] });
+    const { bot, texts, cleanup } = mk(runCycle, { resetCircuit: (c, o) => resets.push(`${c}::${o}`) });
+    try {
+      await bot._runPipelineCycleAndReport(111, strategy);
+      assert.deepStrictEqual(resets, ["OpenTask::listTasks", "OpenTask::submitBid"]);
+      assert.strictEqual(calls, 2);
+      assert.match(texts()[0], /circuit reset/);
+      assert.match(texts()[0], /discovered 4/);
+    } finally { cleanup(); }
+  });
+
+  await t.test("a bad key still fails after the reset: it is reported once, no loop", async () => {
+    let calls = 0;
+    const { bot, texts, cleanup } = mk(async () => { calls++; return { status: "skipped_circuit_open", kind: "auth", reason: "401", retryAfterMs: 60000 }; }, { resetCircuit: () => {} });
+    try {
+      await bot._runPipelineCycleAndReport(111, strategy);
+      assert.strictEqual(calls, 2);
+      assert.match(texts()[0], /auth/);
+    } finally { cleanup(); }
+  });
+
+  await t.test("automatic mode (prefix) never resets circuits and stays quiet", async () => {
+    let reset = 0;
+    const { bot, texts, cleanup } = mk(async () => ({ status: "skipped_circuit_open", kind: "auth", reason: "401", retryAfterMs: 60000 }), { resetCircuit: () => { reset++; } });
+    try {
+      await bot._runPipelineCycleAndReport(111, strategy, { prefix: "[auto] " });
+      assert.strictEqual(reset, 0);
+      assert.deepStrictEqual(texts(), []);
+    } finally { cleanup(); }
+  });
+});

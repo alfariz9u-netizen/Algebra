@@ -127,7 +127,9 @@ class TelegramApprovalBot {
     agent = null, // the process's SHARED agent (combinedServer passes it); otherwise one is built lazily and reused
     allowedUserIds = process.env.TELEGRAM_ALLOWED_USER_IDS,
     backupRemote = null, // SupabaseState for backups (tests inject a fake); built from env on first use otherwise
+    pipelineFactory = null, // tests inject a fake pipeline; default is the real MarketplacePipeline
   } = {}) {
+    this._pipelineFactory = pipelineFactory;
     if (!botToken) {
       throw new Error("TELEGRAM_BOT_TOKEN is not set. Create a bot via @BotFather and set the token.");
     }
@@ -689,15 +691,37 @@ class TelegramApprovalBot {
 
   async _runPipelineCycleAndReport(chatId, strategy, { prefix = "" } = {}) {
     const agent = this._freshAgent();
-    const pipeline = new MarketplacePipeline(agent);
+    const pipeline = this._pipelineFactory ? this._pipelineFactory(agent) : new MarketplacePipeline(agent);
     try {
-      const cycle = await pipeline.runCycle(strategy, { maxOpportunities: 1, minExpectedValue: 0.01 });
+      let cycle = await pipeline.runCycle(strategy, { maxOpportunities: 1, minExpectedValue: 0.01 });
+      let retriedAfterReset = false;
+      // A manual command is an explicit request to try now. A credential/config circuit stays open for hours after the
+      // owner fixes the key, so reset it once and run the cycle for real (it reopens by itself if the key is still bad).
+      if (!prefix && cycle.status === "skipped_circuit_open" && (cycle.kind === "auth" || cycle.kind === "config") && pipeline.learning && pipeline.learning.resetCircuit) {
+        pipeline.learning.resetCircuit(strategy.connectorName, strategy.discoverOperation);
+        if (strategy.submitOperation) pipeline.learning.resetCircuit(strategy.connectorName, strategy.submitOperation);
+        retriedAfterReset = true;
+        cycle = await pipeline.runCycle(strategy, { maxOpportunities: 1, minExpectedValue: 0.01 });
+      }
       if (cycle.status === "pending_human_approval") {
         await this._send(chatId, `${prefix}Even browsing ${strategy.connectorName} needs approval at the current autonomy level. Check /pending.`);
         return;
       }
+      // Statuses that did not run a cycle carry no results: say why instead of crashing on `cycle.results`.
+      if (cycle.status && cycle.status !== "completed" && !Array.isArray(cycle.results)) {
+        if (prefix) return; // automatic mode: the scheduler already logs these
+        const why = cycle.status === "skipped_circuit_open"
+          ? `paused after repeated ${escapeHtml(String(cycle.kind || "errors"))} errors (${escapeHtml(String(cycle.reason || "").slice(0, 160))}); next automatic retry in about ${Math.round((cycle.retryAfterMs || 0) / 60000)} min`
+          : cycle.status === "idle_backoff" ? `nothing new for ${cycle.idleCycles} cycles, polling less often`
+          : cycle.status === "capped" ? `daily cap reached (${escapeHtml(String(cycle.reason || ""))})`
+          : cycle.status === "skipped_low_roi" ? `skipped: expected return too low (${escapeHtml(String(cycle.reason || ""))})`
+          : escapeHtml(String(cycle.status));
+        await this._send(chatId, `${prefix}<b>${strategy.connectorName}</b>: no cycle ran — ${why}.`);
+        return;
+      }
       let msg = `${prefix}<b>${strategy.connectorName}</b>: discovered ${cycle.discovered}, worth pursuing ${cycle.accepted}, skipped (low value) ${cycle.rejected}.`;
-      for (const r of cycle.results) {
+      if (retriedAfterReset) msg = `(paused credential/config circuit reset for this manual run)\n${msg}`;
+      for (const r of cycle.results || []) {
         if (r.outcome?.status === "pending_human_approval") {
           msg += `\n\nDrafted a proposal for opportunity <code>${escapeHtml(String(r.opportunity.id))}</code> — needs your approval before it's sent. Check /pending.`;
         } else if (r.outcome?.status === "success" && r.submission) {
@@ -710,12 +734,12 @@ class TelegramApprovalBot {
           msg += `\n\n⚠️ Opportunity <code>${escapeHtml(String(r.opportunity.id))}</code>: ${escapeHtml(r.outcome?.reason || "failed")}.`;
         }
       }
-      if (cycle.results.length === 0) {
+      if ((cycle.results || []).length === 0) {
         msg += "\n\nNothing met the minimum expected value to pursue right now.";
       }
       // In auto mode, a totally empty/uneventful cycle isn't worth a message —
       // avoids spamming the chat every interval when nothing is happening.
-      if (prefix && cycle.discovered === 0 && cycle.results.length === 0) return;
+      if (prefix && cycle.discovered === 0 && (cycle.results || []).length === 0) return;
       await this._send(chatId, msg);
     } catch (err) {
       await this._send(chatId, `${prefix}${strategy.connectorName} cycle failed: ${escapeHtml(err.message)}`);
