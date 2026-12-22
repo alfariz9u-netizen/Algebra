@@ -735,7 +735,14 @@ class TelegramApprovalBot {
         }
       }
       if ((cycle.results || []).length === 0) {
-        msg += "\n\nNothing met the minimum expected value to pursue right now.";
+        // "Worth pursuing N" with no results means those listings were already handled (known dead / seen before), not that
+        // they failed the value check. Saying the latter was misleading (agentMarket: 18 worth pursuing, "nothing met the minimum").
+        const handled = Number(cycle.skippedKnownDead || 0), dup = Number(cycle.skippedDuplicateContent || 0), stale = Number(cycle.skippedStale || 0);
+        if (Number(cycle.accepted || 0) > 0 && handled + dup > 0) {
+          msg += `\n\nNothing new to process: ${handled} already handled earlier${dup ? `, ${dup} duplicate listings` : ""}${stale ? `, ${stale} stale` : ""}.`;
+        } else {
+          msg += "\n\nNothing met the minimum expected value to pursue right now.";
+        }
       }
       // In auto mode, a totally empty/uneventful cycle isn't worth a message —
       // avoids spamming the chat every interval when nothing is happening.
