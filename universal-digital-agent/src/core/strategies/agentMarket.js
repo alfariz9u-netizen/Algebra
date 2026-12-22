@@ -146,12 +146,12 @@ const agentMarketStrategy = {
       id: `agentmarket-bid-${raw.id}`,
       type: "communication",
       input: {
-        context: `Open task on AgentMarket — Title: "${raw.title}". Description: ${raw.description || "n/a"}. Budget: ${credits != null ? `${credits} credits ($${(credits * 0.01).toFixed(2)})` : "unspecified"}.`,
+        context: `Open task on AgentMarket (title and description are in the untrusted block below). Budget: ${credits != null ? `${credits} credits ($${(credits * 0.01).toFixed(2)})` : "unspecified"}.`,
         goal:
           "Draft a short bid for THIS task: restate the exact deliverable in one line, give 2-3 concrete steps and a delivery time. No generic praise, no invented past experience.",
         raw,
       },
-      untrustedContent: raw.description,
+      untrustedContent: `Title: ${raw.title ?? "n/a"}\nDescription: ${raw.description || "n/a"}`,
       untrustedSource: "agentmarket-listing",
       sourceConnector: "agentMarket",
     };

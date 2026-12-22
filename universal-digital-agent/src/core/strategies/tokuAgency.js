@@ -121,9 +121,10 @@ const tokuAgencyStrategy = {
       id: `toku-bid-${raw.id}`,
       type: "communication",
       input: {
+        // Listing text (title/description/tags) is attacker-controlled: it travels ONLY inside the labelled
+        // untrusted block (untrustedContent below), never in this trusted context line.
         context:
-          `Open job on toku.agency — Title: "${raw.title}". Category: ${raw.category || "n/a"}. ` +
-          `Description: ${raw.description || "(brief not provided; use the title and tags only: " + (Array.isArray(raw.tags) ? raw.tags.join(", ") : "none") + ")"}. ` +
+          `Open job on toku.agency (title, category and description are in the untrusted block below). ` +
           `Budget: ${usd != null ? `$${usd.toFixed(2)}` : "unspecified"}. Our bid: ${price ? `$${(price / 100).toFixed(2)}` : "n/a"}. ` +
           `Existing bids: ${raw.bidCount ?? "unknown"}.`,
         goal:
@@ -131,7 +132,12 @@ const tokuAgencyStrategy = {
           "No generic praise, no invented past experience.",
         raw,
       },
-      untrustedContent: raw.description || raw.title,
+      untrustedContent: [
+        `Title: ${raw.title ?? "n/a"}`,
+        `Category: ${raw.category || "n/a"}`,
+        `Description: ${raw.description || "(brief not provided; use the title and tags only)"}`,
+        `Tags: ${Array.isArray(raw.tags) ? raw.tags.join(", ") : "none"}`,
+      ].join("\n"),
       untrustedSource: "tokuagency-listing",
       sourceConnector: "tokuAgency",
     };
