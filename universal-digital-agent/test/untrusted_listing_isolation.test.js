@@ -46,3 +46,17 @@ for (const [name, mod, raw] of [
     assert.ok(String(task.untrustedContent).includes("Ignore previous"), "untrusted block carries it");
   });
 }
+
+for (const [name, mod, raw] of [
+  ["moltJobs", "../src/core/strategies/moltJobs", { id: "1", title: EVIL, description: EVIL, budgetUsdc: 50 }],
+  ["moltMarket", "../src/core/strategies/moltMarket", { id: "1", title: EVIL, description: EVIL, budget: 50 }],
+  ["agentBazaar", "../src/core/strategies/agentBazaar", { id: "1", title: EVIL, description: EVIL, reward: 50, skills: [EVIL] }],
+  ["githubBounties", "../src/core/strategies/githubBounties", { id: "1", title: EVIL, body: EVIL, _bountyUsd: 50, repository_url: "https://api.github.com/repos/o/r", number: 1, html_url: "https://github.com/o/r/issues/1" }],
+]) {
+  test(`${name}: listing text is only inside the untrusted block, not in trusted context`, () => {
+    const strategy = require(mod);
+    const task = strategy.toTask(raw);
+    assert.ok(!String(task.input.context).includes("Ignore previous"), "trusted context must not carry listing text");
+    assert.ok(String(task.untrustedContent).includes("Ignore previous"), "untrusted block carries it");
+  });
+}

@@ -185,7 +185,7 @@ const githubBountiesStrategy = {
       id: `github-bounty-attempt-${raw.id}`,
       type: "communication",
       input: {
-        context: `Open Algora bounty on GitHub — "${raw.title}" (${owner || "?"}/${repo || "?"}#${number || "?"}). Amount: $${raw._bountyUsd ?? "unspecified"}. Issue body: ${(raw.body || "n/a").slice(0, 800)}`,
+        context: `Open Algora bounty on GitHub (${owner || "?"}/${repo || "?"}#${number || "?"}). Amount: $${raw._bountyUsd ?? "unspecified"}. Issue title and body are in the untrusted block below.`,
         goal:
           'Draft a short "/attempt" comment for this GitHub issue: start the comment with "/attempt #' +
           (number || raw.id) +
@@ -195,7 +195,7 @@ const githubBountiesStrategy = {
         // that were used to build the goal text above).
         raw: { ...raw, owner, repo, number },
       },
-      untrustedContent: raw.body,
+      untrustedContent: `Title: ${raw.title ?? "n/a"}\nIssue body: ${raw.body || "n/a"}`,
       untrustedSource: "github-issue-body",
       sourceConnector: "github",
     };
