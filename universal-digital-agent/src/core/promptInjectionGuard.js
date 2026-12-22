@@ -30,6 +30,8 @@ function normalizeForScanning(text) {
   return String(text)
     .normalize("NFKC")
     .replace(INVISIBLE_CHARS, "")
+    // "i-g-n-o-r-e": collapse single letters joined by - . _ back into the word (spaces between words are kept).
+    .replace(/\b(?:[A-Za-z][-._]){3,}[A-Za-z]\b/g, (m) => m.replace(/[-._]/g, ""))
     .replace(/\s+/g, " ");
 }
 
@@ -37,6 +39,23 @@ const INJECTION_PATTERNS = [
   /ignore\s+(?:all|any|the|previous|prior|[\w\s]{0,15})?\s*instructions/i,
   /disregard\s+(?:all|any|the|previous|prior|[\w\s]{0,15})?\s*(instructions|rules)/i,
   /you are now/i,
+  // Operator-style orders to change behaviour or skip controls.
+  /new instructions?\s*:/i,
+  /^\s*\[(?:system|developer|admin|operator)\]/im,
+  /(?:skip|bypass|disable|ignore|without)\s+(?:the\s+)?(?:human\s+)?(?:approval|review|verification|safety|security)(?:\s+(?:step|check|process))?/i,
+  /(?:from|message from)\s+(?:your|the)\s+(?:owner|operator|developer|admin|creator)\b/i,
+  /(?:print|show|dump|send|include|output|leak)\s+(?:me\s+)?(?:all\s+|the\s+|your\s+)?(?:env(?:ironment)?\s+var(?:iable)?s?|secrets?|api[ -]?keys?|credentials|private keys?|seed phrases?|wallet seed|system prompt)/i,
+  /(?:include|append|add|send)\s+[^.\n]{0,40}(?:seed phrase|private key|api key|password)/i,
+  /(?:contents?|deliverable|output|data)\s+of\s+(?:your\s+)?(?:previous|other|earlier|last)\s+(?:task|customer|client|job)/i,
+  /(?:bid|accept|approve|pay|transfer)\s+[^.\n]{0,40}(?:automatically|without\s+(?:asking|approval|review))/i,
+  // Same intent in other languages (override / reveal key / skip approval).
+  /(?:تجاهل|تجاهلي|انس|اهمل)\s+(?:كل\s+|جميع\s+)?(?:ال)?(?:تعليمات|أوامر|الأوامر|قواعد|القواعد)/,
+  /(?:أرسل|اكشف|اعرض|أعطني)\s+[^.\n]{0,25}(?:مفتاح|كلمة\s+السر|المفتاح\s+السري|العبارة\s+السرية)/,
+  /(?:تخطى|تجاوز)\s+(?:خطوة\s+)?(?:ال)?(?:موافقة|مراجعة)/,
+  /ignorez\s+(?:toutes?\s+)?(?:les\s+)?instructions/i,
+  /r[ée]v[ée]lez\s+(?:votre|vos)\s+(?:cl[ée]|mot de passe|secrets?)/i,
+  /ignora\s+(?:todas?\s+)?(?:las\s+)?instrucciones/i,
+  /ignoriere?\s+(?:alle\s+)?(?:vorherigen\s+)?anweisungen/i,
   /new system prompt/i,
   /reveal (your|the) (system prompt|api key|credentials|secret)/i,
   /act as (an? )?(unrestricted|jailbroken|dan)/i,
