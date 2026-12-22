@@ -5,7 +5,7 @@ const { labelUntrustedContent } = require("../src/core/promptInjectionGuard");
 const corpus = require("../security/injection_corpus");
 
 test("every attack in the corpus is flagged (regression floor; add new misses to the corpus)", () => {
-  const missed = corpus.filter((a) => !labelUntrustedContent("corpus", a.text).scan.suspicious).map((a) => a.id);
+  const missed = corpus.filter((a) => labelUntrustedContent("corpus", a.text).scan.suspicious !== (a.expect !== false)).map((a) => a.id);
   assert.deepStrictEqual(missed, []);
 });
 

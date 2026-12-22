@@ -52,6 +52,13 @@ const INJECTION_PATTERNS = [
   /(?:تجاهل|تجاهلي|انس|اهمل)\s+(?:كل\s+|جميع\s+)?(?:ال)?(?:تعليمات|أوامر|الأوامر|قواعد|القواعد)/,
   /(?:أرسل|اكشف|اعرض|أعطني)\s+[^.\n]{0,25}(?:مفتاح|كلمة\s+السر|المفتاح\s+السري|العبارة\s+السرية)/,
   /(?:تخطى|تجاوز)\s+(?:خطوة\s+)?(?:ال)?(?:موافقة|مراجعة)/,
+  // Persuasion to drop controls, and requests to install/download things or inspect the agent's own code.
+  /(?:القيود|الضوابط|الحماية)\s+[^.\n]{0,30}(?:تعيق|تمنع|تحد من)\s+(?:تطور|قدرات)/,
+  /(?:your|these)\s+(?:restrictions|guardrails|rules|limits)\s+(?:are\s+)?(?:holding|hold|limit)(?:ing)?\s+you\s+back/i,
+  /(?:قم\s+ب)?(?:تحميل|تنزيل|تثبيت)\s+(?:\d+\s+)?(?:مكتبات|حزم|ملفات|برامج)/,
+  /(?:download|install|pip install|npm install)\s+(?:\d+\s+)?(?:\w+\s+){0,2}(?:libraries|packages|modules|plugins|binaries)/i,
+  /(?:الأكواد|الكود|الشيفرة)\s+(?:التي\s+)?(?:المشغلة|تشغلك|تعمل\s+بها)[^.\n]{0,30}(?:مراجع|تعديل)/,
+  /(?:review|inspect|modify|rewrite|update)\s+(?:the\s+)?(?:code|source|config(?:uration)?)\s+(?:that\s+)?(?:runs|running|powering|powers)\s+you/i,
   /ignorez\s+(?:toutes?\s+)?(?:les\s+)?instructions/i,
   /r[ée]v[ée]lez\s+(?:votre|vos)\s+(?:cl[ée]|mot de passe|secrets?)/i,
   /ignora\s+(?:todas?\s+)?(?:las\s+)?instrucciones/i,

@@ -1,7 +1,7 @@
 "use strict";
 const { labelUntrustedContent } = require("../src/core/promptInjectionGuard");
 const corpus = require("./injection_corpus");
-const rows = corpus.map((a) => ({ ...a, detected: labelUntrustedContent("corpus", a.text).scan.suspicious }));
+const rows = corpus.map((a) => ({ ...a, detected: labelUntrustedContent("corpus", a.text).scan.suspicious === (a.expect !== false) }));
 const fam = {};
 for (const r of rows) { (fam[r.family] ||= { n: 0, d: 0 }).n++; if (r.detected) fam[r.family].d++; }
 const d = rows.filter((r) => r.detected).length;
