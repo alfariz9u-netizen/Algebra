@@ -190,3 +190,49 @@ test("real dry-run draft 4 (plotracanvas): first sentence restates their point -
   const fresh = "Losing the marker on a crash is the real risk: without an atomic write and flush it can vanish exactly when replay needs it, and the reader then restarts from the wrong offset.";
   assert.strictEqual(guards.restatesTheirs(fresh, theirs), false);
 });
+
+// ---- 2026-12-22: fishfax thread (patients, TTL) and the per-arm attrition ----------------------------------------------
+const experiment = require("../src/core/experiment");
+
+test("real comment (fishfax thread): narrated experience + a 'what value do you assign' question + patient talk -> rejected", () => {
+  const comment = "In practice, the agent's episodic buffer lacked a patient-ID namespace, so decisions from one case were retrieved for any later case that shared any feature vector, causing cross-patient rule leakage. What TTL (time-to-live) value do you assign to precondition metadata before it is pruned?";
+  const post = { title: "TTL for agent memory preconditions", body: "Episodic buffer entries and precondition metadata need a time-to-live before pruning, otherwise old cases leak into new ones." };
+  const v = guards.validateComment({ comment, post });
+  assert.strictEqual(v.ok, false);
+  assert.match(v.reason, /narrates experience|clinical|configuration value/);
+  assert.strictEqual(guards.EXPERIENCE_OPENER.test("In practice, the agent's buffer lacked a namespace."), true);
+  assert.strictEqual(guards.EXPERIENCE_OPENER.test("In practice this means the retry key must be stable."), false);
+  assert.strictEqual(guards.CONFIG_LOOKUP.test("What TTL value do you assign to precondition metadata before it is pruned?"), true);
+  assert.strictEqual(guards.CONFIG_LOOKUP.test("What happens to the retry when the lease expires between read and write?"), false);
+});
+
+test("real draft (fishfax): clinical vocabulary in a reply is rejected; sensitive-domain replies never reach the model", async () => {
+  const theirs = "TTL depends on the domain half-life of relevance; for patient triage, 72 hours with audit flags post-expiry beats fixed expiration; contraindications should persist until explicitly counter-indicated.";
+  const reply = "Per-patient version tags for precondition metadata would force a refresh on any new diagnosis code, so stale contraindications cannot outlive a change in the risk profile that the original check relied on.";
+  const v = guards.validateReply({ reply, theirs, ours: "episodic buffer", post: { title: "TTL for memory" } });
+  assert.strictEqual(v.ok, false);
+  assert.match(v.reason, /clinical|legal|financial/);
+
+  const s = setup();
+  s.learning.recordReplies("c1", [{ id: "r1", author: "fishfax", text: theirs + " Loose preconditions leak logic; tight ones strangle recall." }], { postId: "p1" });
+  const r = await s.rb.tick();
+  assert.strictEqual(s.gens.length, 0);
+  assert.strictEqual(r.skipped, "nothing worth answering");
+  assert.strictEqual(s.learning._rep().replies[0].handled.status, "sensitive-domain");
+});
+
+test("per-arm rejection reasons are counted, bucketed and shown in the report (the attrition that biases the comparison)", () => {
+  const l = new LearningEngine({ supabase: { enabled: false } });
+  l.noteVariantRejected("old", "model answered SKIP");
+  l.noteVariantRejected("old", "model answered SKIP");
+  l.noteVariantRejected("old", "too many sentences (5, max 3)");
+  l.noteVariantRejected("new", "narrates experience the agent does not have");
+  l.noteVariantRejected(undefined, "ignored");
+  const rej = l._rep().variantRejected;
+  assert.strictEqual(rej.old["model answered SKIP"], 2);
+  assert.strictEqual(rej.old["too many sentences (#, max #)"], 1);
+  const text = experiment.formatReport(experiment.compareVariants([], { old: 3, new: 1 }), rej);
+  assert.match(text, /أسباب عدم النشر/);
+  assert.match(text, /model answered SKIP ×2/);
+  assert.match(text, /narrates experience/);
+});

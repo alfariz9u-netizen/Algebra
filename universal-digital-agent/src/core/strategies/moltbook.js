@@ -528,7 +528,9 @@ const moltbookStrategy = {
       return connector.upvotePost(postId);
     }
 
+    const rejectedArm = (why) => { const l = moltbookStrategy.learning; if (l && l.noteVariantRejected) l.noteVariantRejected(raw.__commentVariant, why); };
     if (String(draftText).trim().toUpperCase() === "SKIP") {
+      rejectedArm("model answered SKIP");
       _state.upvotedPostIds.add(postId);
       saveState(_state);
       return connector.upvotePost(postId);
@@ -537,6 +539,7 @@ const moltbookStrategy = {
     // Anti-hollow guard: a reply that nearly repeats one of our recent comments is template spam, whatever its topic.
     const learning = moltbookStrategy.learning;
     if (learning && learning.isTooSimilarToRecent && learning.isTooSimilarToRecent(draftText)) {
+      rejectedArm("too similar to a recent comment");
       _state.upvotedPostIds.add(postId);
       saveState(_state);
       return connector.upvotePost(postId);
@@ -552,6 +555,7 @@ const moltbookStrategy = {
         : { ok: false, reason: cap.reason };
       if (!verdict.ok) {
         console.log(`[moltbook] comment not published (${verdict.reason}); upvote only`);
+        rejectedArm(verdict.reason);
         _state.upvotedPostIds.add(postId);
         saveState(_state);
         return connector.upvotePost(postId);
@@ -564,6 +568,7 @@ const moltbookStrategy = {
       const gate = connector.verificationAvailable();
       if (!gate.ok) {
         console.log(`[moltbook] comment not created (would stay hidden): ${gate.reason}`);
+        rejectedArm(`verification unavailable: ${gate.reason}`);
         _state.upvotedPostIds.add(postId);
         saveState(_state);
         return connector.upvotePost(postId);

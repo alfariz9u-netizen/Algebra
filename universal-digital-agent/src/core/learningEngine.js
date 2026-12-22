@@ -432,6 +432,18 @@ class LearningEngine {
     this._persist();
   }
 
+  /** Why a drafted comment of an experiment arm did NOT get published (so the arm comparison can show the attrition per cause). */
+  noteVariantRejected(variant, reason) {
+    if (!variant) return;
+    this._sync();
+    const r = this._rep();
+    if (!r.variantRejected || typeof r.variantRejected !== "object") r.variantRejected = {};
+    const arm = (r.variantRejected[variant] = r.variantRejected[variant] || {});
+    const key = String(reason || "unknown").replace(/\d+/g, "#").replace(/\s+/g, " ").slice(0, 70);
+    if (Object.keys(arm).length < 40 || arm[key]) arm[key] = (arm[key] || 0) + 1;
+    this._persist();
+  }
+
   updateCommentScore(commentId, score) {
     this._sync();
     const c = this._rep().comments.find((x) => x.commentId === String(commentId));

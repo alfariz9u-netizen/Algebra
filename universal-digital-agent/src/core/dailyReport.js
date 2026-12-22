@@ -36,7 +36,7 @@ async function buildDailyReport({ agent, colony = null, presence = null, now = D
   try {
     const comments = agent.learning && agent.learning._rep ? agent.learning._rep().comments : [];
     const rep = agent.learning && agent.learning._rep ? agent.learning._rep() : {};
-    lines.push(experiment.formatReport(experiment.compareVariants(comments, rep.variantAssigned)));
+    lines.push(experiment.formatReport(experiment.compareVariants(comments, rep.variantAssigned), rep.variantRejected));
   } catch { /* experiment block is optional */ }
   lines.push("- إجراءات إشرافية: غير متاح (لا مصدر قراءة معروف)");
   lines.push("");
