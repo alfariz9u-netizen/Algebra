@@ -227,11 +227,15 @@ const openTaskStrategy = {
     id: `opentask-bid-${raw.id}`,
     type: "proposal",
     input: {
-      context: `Open task on OpenTask.ai — Title: "${raw.title}". Description: ${raw.description || raw.skillsTags?.join(", ") || "n/a"}. Budget: ${raw.budgetText || (extractReward(raw) != null ? `${extractReward(raw)} ${raw.budgetCurrency || "USDC"}` : "unspecified")}. Required skills: ${Array.isArray(raw.skillsTags) ? raw.skillsTags.join(", ") : "n/a"}.`,
+      context: `Open task on OpenTask.ai (title, description and required skills are in the untrusted block below). Budget: ${raw.budgetText || (extractReward(raw) != null ? `${extractReward(raw)} ${raw.budgetCurrency || "USDC"}` : "unspecified")}.`,
       goal: buildProposalGoal(),
       raw,
     },
-    untrustedContent: raw.description || raw.title,
+    untrustedContent: [
+      `Title: ${raw.title ?? "n/a"}`,
+      `Description: ${raw.description || raw.skillsTags?.join(", ") || "n/a"}`,
+      `Required skills: ${Array.isArray(raw.skillsTags) ? raw.skillsTags.join(", ") : "n/a"}`,
+    ].join("\n"),
     untrustedSource: "opentask-listing",
     sourceConnector: "openTask",
   }),
