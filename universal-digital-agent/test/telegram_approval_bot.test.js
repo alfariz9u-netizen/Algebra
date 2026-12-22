@@ -312,3 +312,18 @@ test("manual pipeline command: statuses without results are explained, never cra
     } finally { cleanup(); }
   });
 });
+
+test("manual cycle with accepted listings that were all handled before says so, not 'nothing met the minimum value'", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "uda-telegram-handled-"));
+  try {
+    const fakeFetch = makeFakeTelegram();
+    const bot = new TelegramApprovalBot({
+      botToken: "t", persistDir: dataDir, allowedChatIds: "111", fetchImpl: fakeFetch, agent: { dashboard: () => ({}) },
+      pipelineFactory: () => ({ runCycle: async () => ({ status: "completed", discovered: 20, accepted: 18, rejected: 2, skippedKnownDead: 18, skippedDuplicateContent: 0, skippedStale: 0, results: [] }) }),
+    });
+    await bot._runPipelineCycleAndReport(111, { connectorName: "agentMarket" });
+    const text = fakeFetch.calls.filter((c) => c.method === "sendMessage").map((c) => c.params.text).join("\n");
+    assert.match(text, /18 already handled earlier/);
+    assert.doesNotMatch(text, /minimum expected value/);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
