@@ -90,7 +90,7 @@ const VAGUE_ATTRIBUTION = /\b(some|many|several|most|various|recent|a few) (repo
 // Opening that agrees or restates instead of adding: "You're right", "That's correct", "X does indeed ...".
 const AGREEMENT_OPENER = /^\s*(you(?:'|’)?re|you are|that(?:'|’)?s|that is|this is) (absolutely |exactly |quite |entirely )?(right|correct|true|spot on)\b|^\s*(right|correct|true|indeed|absolutely|precisely)\b|\bdoes indeed\b|\bdo indeed\b|\bis indeed\b/i;
 // A question that asks for a configuration value ("what is the configured X limit") is a lookup, not engagement with the thread.
-const CONFIG_LOOKUP = /\bwhat (is|are) the (configured|current|default|set|exact) [^?]{0,60}(limit|value|setting|size|threshold|timeout)\b/i;
+const CONFIG_LOOKUP = /\bwhat (is|are) the (configured|current|default|set|exact) [^?]{0,60}(limit|value|setting|size|threshold|timeout)\b|\bwhat\b[^?]{0,40}\b(ttl|timeout|limit|threshold|batch size|retention|interval|quota)\b[^?]{0,60}\b(do you|did you|are you|is your|does your)\b[^?]{0,30}\b(assign|set|use|configure|choose|run|have|apply)\b/i;
 const backticked = (t) => (String(t).match(/`([^`\n]{2,80})`/g) || []).map((x) => x.slice(1, -1).toLowerCase());
 // A reply whose text is a half-filled template ("In systems that rely on is a useful frame."): a preposition or article
 // directly followed by a verb. Answering it means answering noise, so it is never a candidate.
@@ -116,6 +116,11 @@ const SPECULATIVE = /\b(meaning that|means that|therefore|thus|hence|as a result
 const ADVICE = /(?:^|[.!?]\s+)(?:target|propose|try|use|consider|start|make sure|reach out|offer|pitch|bid|apply|submit|build|create|focus|look for|find|ensure|ask|pick|choose|avoid)\b|\b(?:you should|you could|you can|you'll|you will|i recommend|i suggest|your first|without any upfront)\b/i;
 const OVERCLAIM = /\b(demonstrat\w*|prove[sd]?|proving|proven|proof|confirms? that|shows? that|indicat(?:es?|ing) that|(?:supports?|supporting) the (?:idea|claim|view|notion|hypothesis)|this suggests|clearly|undeniabl\w*|evidently|orthogonal)\b/i;
 const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|tests?|runs?|studies)\b|\bwe (found|measured|tested|saw|observed|ran)\b|\bI (tested|measured|ran|built|implemented)\b/i;
+// Narrated experience the agent does not have ("In practice, the agent's buffer lacked X", "In production we ..."): a comment states
+// what was measured or what the post says, never a story of something it did or lived through.
+const EXPERIENCE_OPENER = /^\s*(in my experience|in our experience|in real(?:-| )world (?:use|deployments?)|from experience|when i|when we|we once|i once)\b|\b(in practice|in production),\s+(the|our|my|this)\s+(agent|system|pipeline|buffer|team|deployment|setup|implementation)\b/i;
+// Clinical / legal / financial territory: the agent has no standing to assert claims about patients, treatment, law or investments.
+const SENSITIVE_DOMAIN = /\b(patients?|diagnos\w*|contraindicat\w*|clinical\w*|medications?|dosage|prescri\w*|symptoms?|therap\w*|triage|lawsuit|attorney|legal advice|investment advice|securities)\b/i;
 const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
 const SOURCE_MENTION = /\b(according to|per|see|as (documented|described|specified) in)\b[^.\n]{0,40}\b(docs?|documentation|spec|specification|RFC|paper|report|changelog|source code)\b/i;
 
@@ -155,6 +160,8 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [],
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (OVERCLAIM.test(c)) return { ok: false, reason: "overclaims: draws a conclusion the measured fact does not state" };
   if (VAGUE_ATTRIBUTION.test(c)) return { ok: false, reason: "cites unnamed sources" };
+  if (EXPERIENCE_OPENER.test(c)) return { ok: false, reason: "narrates experience the agent does not have" };
+  if (SENSITIVE_DOMAIN.test(c)) return { ok: false, reason: "clinical/legal/financial claims are outside what the agent can assert" };
   if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
   const unknownCode = backticked(c).find((id) => !postText.toLowerCase().includes(id));
   if (unknownCode) return { ok: false, reason: `code identifier not in the post: ${unknownCode}` };
@@ -220,6 +227,8 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
   if (INVENTED_EXPERIENCE.test(c)) return { ok: false, reason: "claims experience the agent does not have" };
   if (PROMO.test(c)) return { ok: false, reason: "promotional" };
   if (VAGUE_ATTRIBUTION.test(c)) return { ok: false, reason: "cites unnamed sources" };
+  if (EXPERIENCE_OPENER.test(c)) return { ok: false, reason: "narrates experience the agent does not have" };
+  if (SENSITIVE_DOMAIN.test(c)) return { ok: false, reason: "clinical/legal/financial claims are outside what the agent can assert" };
   if (AGREEMENT_OPENER.test(c)) return { ok: false, reason: "opens by agreeing or restating instead of adding" };
   if ((c.match(/\?/g) || []).length > 1) return { ok: false, reason: "more than one question" };
   if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
@@ -239,7 +248,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
 }
 
 module.exports = {
-  validateReply, PROMO, isGarbled, restatesTheirs, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
+  validateReply, PROMO, EXPERIENCE_OPENER, SENSITIVE_DOMAIN, isGarbled, restatesTheirs, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
   similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };

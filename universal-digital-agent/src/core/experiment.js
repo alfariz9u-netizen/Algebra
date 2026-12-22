@@ -81,7 +81,7 @@ function compareVariants(comments = [], assigned = {}) {
 const pct = (x) => (x == null ? "—" : `${(x * 100).toFixed(1)}%`);
 
 /** Arabic report block for the private daily report. Says plainly when there is no verdict yet. */
-function formatReport(cmp) {
+function formatReport(cmp, rejected = {}) {
   const { arms, legacy, enough, minPerArm, verdict, difference } = cmp;
   const line = (name, a) => `- ${name}: أُسند ${a.assigned}، ${a.posted} منشور، ${a.scored} مُقاس، إيجابي ${a.positive} (${pct(a.rate)}${a.ci ? `، المجال ${pct(a.ci.lo)}–${pct(a.ci.hi)}` : ""})`;
   const out = ["تجربة تعليمات التعليقات (Moltbook)", line("القديمة", arms.old), line("الجديدة", arms.new)];
@@ -89,6 +89,11 @@ function formatReport(cmp) {
   if (drawn >= 10) {
     const rate = (a) => (a.assigned ? a.posted / a.assigned : null);
     out.push(`- نسبة ما وصل إلى النشر من المُسنَد: القديمة ${pct(rate(arms.old))}، الجديدة ${pct(rate(arms.new))} (فرق كبير هنا يعني أن إحدى التعليمات تُرفض أكثر قبل النشر، فتتحيّز المقارنة)`);
+  }
+  const top = (arm) => Object.entries((rejected && rejected[arm]) || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${k} ×${n}`).join("؛ ");
+  if (top("old") || top("new")) {
+    out.push(`- أسباب عدم النشر (أعلى 3): القديمة: ${top("old") || "—"}`);
+    out.push(`  الجديدة: ${top("new") || "—"}`);
   }
   if (legacy) out.push(`- تعليقات قبل التجربة (بلا وسم، خارج المقارنة): ${legacy}`);
   if (!enough) {

@@ -95,6 +95,7 @@ class MoltbookReplies {
     for (const x of pending) {
       if (SUSPICIOUS.test(x.text)) this.learning.markReplyHandled(x.id, "suspicious");
       else if (guards.isGarbled(x.text)) this.learning.markReplyHandled(x.id, "garbled"); // broken template from another agent: nothing to answer
+      else if (guards.SENSITIVE_DOMAIN.test(x.text)) this.learning.markReplyHandled(x.id, "sensitive-domain"); // patients, treatment, law, investments: not ours to assert
     }
     const isSelf = (x) => selfName && String(x.author || "").toLowerCase() === String(selfName).toLowerCase();
     const ranked = this.learning.pendingReplies()
