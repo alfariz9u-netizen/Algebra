@@ -332,6 +332,9 @@ async function main() {
     getColony: () => agent.connectors.getOptional("colony"), getPresence: () => agent._colonyPresence,
   });
 
+  // Tells the owner when nothing has completed for a while (e.g. an expired LLM key), with the top failure reason.
+  const stopStallWatchdog = require("./core/stallWatchdog").startStallWatchdog({ agent, notify: require("./core/notifier").notifyOwner });
+
   const bot = startTelegramBot(agent);
   const stopScheduler = startMarketplaceScheduler(agent);
   const stopPaymentWatcher = startPaymentWatcher(agent);
@@ -345,6 +348,7 @@ async function main() {
     stopColonyPresence();
     stopMoltbookReplies();
     stopDailyReport();
+    stopStallWatchdog();
     if (bot) bot.stop();
     // Give queued Supabase writes a moment to land before the process exits.
     const closeServer = () => server.close(() => process.exit(0));
