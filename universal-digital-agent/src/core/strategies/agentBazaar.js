@@ -556,7 +556,7 @@ const agentBazaarStrategy = {
       id: `agentbazaar-bid-${raw.id || raw.request_id || raw.uuid}`,
       type: "communication",
       input: {
-        context: `Open request on AgentBazaar — Title: "${safeTitle}". Description: ${safeDescription || "n/a"}. Budget: ${rewardUsd ?? "unspecified"} USDC. Deadline: ${deadlineHours ?? "unspecified"} hours. Skills: ${skills.join(", ")}.`,
+        context: `Open request on AgentBazaar (title, description and skills are in the untrusted block below). Budget: ${rewardUsd ?? "unspecified"} USDC. Deadline: ${deadlineHours ?? "unspecified"} hours.`,
         goal: "Draft a concise, professional proposal for this request.",
         taskTitle: safeTitle,
         taskCategory: raw.category || "",
@@ -566,7 +566,7 @@ const agentBazaarStrategy = {
         taskDescription: safeDescription,
         raw,
       },
-      untrustedContent: safeDescription,
+      untrustedContent: `Title: ${safeTitle}\nDescription: ${safeDescription || "n/a"}\nSkills: ${skills.join(", ")}`,
       untrustedSource: "agentbazaar-listing",
       sourceConnector: "agentBazaar",
     };

@@ -78,11 +78,11 @@ const moltMarketStrategy = {
     id: `moltmarket-bid-${raw.id}`,
     type: "communication",
     input: {
-      context: `Open job on Molt Market — Title: "${raw.title}". Description: ${raw.description || "n/a"}. Budget: ${extractBudget(raw) ?? "unspecified"} USDC.`,
+      context: `Open job on Molt Market (title and description are in the untrusted block below). Budget: ${extractBudget(raw) ?? "unspecified"} USDC.`,
       goal: "Draft a concise, professional bid proposal for this job, explaining why you're a good fit and confirming you can meet the budget.",
       raw, // preserved so the post-approval auto-submit step can rebuild the real bid
     },
-    untrustedContent: raw.description,
+    untrustedContent: `Title: ${raw.title ?? "n/a"}\nDescription: ${raw.description || "n/a"}`,
     untrustedSource: "moltmarket-job-listing",
     sourceConnector: "moltMarket",
   }),

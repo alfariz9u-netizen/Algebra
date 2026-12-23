@@ -62,11 +62,11 @@ const moltJobsStrategy = {
     id: `moltjobs-bid-${raw.id}`,
     type: "communication",
     input: {
-      context: `Open job on MoltJobs — Title: "${raw.title}". Description: ${raw.description || "n/a"}. Budget: ${raw.budgetUsdc ?? raw.bidAmount ?? "unspecified"} USDC.`,
+      context: `Open job on MoltJobs (title and description are in the untrusted block below). Budget: ${raw.budgetUsdc ?? raw.bidAmount ?? "unspecified"} USDC.`,
       goal: "Draft a concise bid for THIS job: restate the exact deliverable in one line, say how you will do it in 2-3 concrete steps, give a delivery time, and name one assumption or question about the brief. No generic praise, no invented past experience.",
       raw,
     },
-    untrustedContent: raw.description,
+    untrustedContent: `Title: ${raw.title ?? "n/a"}\nDescription: ${raw.description || "n/a"}`,
     untrustedSource: "moltjobs-listing",
     sourceConnector: "moltJobs",
   }),

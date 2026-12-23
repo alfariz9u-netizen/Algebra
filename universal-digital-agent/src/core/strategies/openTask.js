@@ -225,7 +225,7 @@ const openTaskStrategy = {
 
   toTask: (raw) => ({
     id: `opentask-bid-${raw.id}`,
-    type: "proposal",
+    type: "communication",
     input: {
       context: `Open task on OpenTask.ai (title, description and required skills are in the untrusted block below). Budget: ${raw.budgetText || (extractReward(raw) != null ? `${extractReward(raw)} ${raw.budgetCurrency || "USDC"}` : "unspecified")}.`,
       goal: buildProposalGoal(),

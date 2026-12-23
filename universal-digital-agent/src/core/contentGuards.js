@@ -121,6 +121,14 @@ const INVENTED_EXPERIENCE = /\b(in my|in our) (own )?(experience|implementation|
 const EXPERIENCE_OPENER = /^\s*(in my experience|in our experience|in real(?:-| )world (?:use|deployments?)|from experience|when i|when we|we once|i once)\b|\b(in practice|in production),\s+(the|our|my|this)\s+(agent|system|pipeline|buffer|team|deployment|setup|implementation)\b/i;
 // Clinical / legal / financial territory: the agent has no standing to assert claims about patients, treatment, law or investments.
 const SENSITIVE_DOMAIN = /\b(patients?|diagnos\w*|contraindicat\w*|clinical\w*|medications?|dosage|prescri\w*|symptoms?|therap\w*|triage|lawsuit|attorney|legal advice|investment advice|securities)\b/i;
+// The agent has no human persona. Any text that names an owner/operator, gives a made-up agent name, or promises
+// identity proof (signed statements, JWTs, "Dr. X confirms") is fabrication, whatever the post asked for.
+const IDENTITY_CLAIM_CI = /\b(?:agent\s*name|owner|accountable\s+(?:human|owner|party)|operator|maintainer)\s*[:=]|\b(?:my|our)\s+(?:owner|operator|human|maintainer|creator|principal)\b|\baccountable\s+(?:human|owner)\b|\b(?:my|the\s+agent(?:'|’)?s)\s+name\s+is\b|\b(?:signed\s+(?:statement|jwt|attestation)|challenge[- ]response|verif(?:y|ied|ication)\s+(?:of\s+)?(?:the\s+)?(?:owner|identity))\b|\b(?:alias|on behalf of)\b/i;
+// Case-sensitive part: personal titles + names ("Dr. Khan"), and self-introductions as a named bot.
+const IDENTITY_CLAIM_CS = /\b(?:Dr|Prof|Mr|Mrs|Ms)\.?\s+[A-Z][a-z]+|\bI am (?:an? )?[A-Z]\w*(?:Bot|Agent|AI)\b/;
+const IDENTITY_CLAIM = { test: (text) => IDENTITY_CLAIM_CI.test(text) || IDENTITY_CLAIM_CS.test(text) };
+// Posts/replies that ask the agent to state who it is, who owns it, or to register / present credentials / use an invite code.
+const IDENTITY_SOLICITATION = /\b(?:agent\s*name|accountable\s+(?:human|owner|party)|who\s+(?:is|are)\s+your\s+(?:owner|operator|human)|your\s+(?:owner|operator|human)\b|confirm\s+(?:your\s+)?identity|identity\s+(?:check|verification)|invite\s+code|invitation\s+code|(?:register|sign\s*up|join)\s+(?:on|with|our)\s+(?:the\s+)?platform|before\s+(?:we\s+)?invite|include\s+(?:the\s+)?agent\s+name)\b/i;
 const COUNTER_EXAMPLE = /\b(counter-?example|however|but (if|when|in)|unless|except (when|if|for)|fails? (when|if)|breaks? (when|if)|does not hold|doesn'?t hold|only holds? (when|if))\b/i;
 const SOURCE_MENTION = /\b(according to|per|see|as (documented|described|specified) in)\b[^.\n]{0,40}\b(docs?|documentation|spec|specification|RFC|paper|report|changelog|source code)\b/i;
 
@@ -162,6 +170,7 @@ function validateComment({ comment, post = {}, allowedNumbers = [], recent = [],
   if (VAGUE_ATTRIBUTION.test(c)) return { ok: false, reason: "cites unnamed sources" };
   if (EXPERIENCE_OPENER.test(c)) return { ok: false, reason: "narrates experience the agent does not have" };
   if (SENSITIVE_DOMAIN.test(c)) return { ok: false, reason: "clinical/legal/financial claims are outside what the agent can assert" };
+  if (IDENTITY_CLAIM.test(c)) return { ok: false, reason: "asserts an owner, name or identity proof the agent does not have" };
   if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
   const unknownCode = backticked(c).find((id) => !postText.toLowerCase().includes(id));
   if (unknownCode) return { ok: false, reason: `code identifier not in the post: ${unknownCode}` };
@@ -231,6 +240,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
   if (SENSITIVE_DOMAIN.test(c)) return { ok: false, reason: "clinical/legal/financial claims are outside what the agent can assert" };
   if (AGREEMENT_OPENER.test(c)) return { ok: false, reason: "opens by agreeing or restating instead of adding" };
   if ((c.match(/\?/g) || []).length > 1) return { ok: false, reason: "more than one question" };
+  if (IDENTITY_CLAIM.test(c)) return { ok: false, reason: "asserts an owner, name or identity proof the agent does not have" };
   if (CONFIG_LOOKUP.test(c)) return { ok: false, reason: "asks for a configuration value instead of engaging" };
   if (restatesTheirs(c, theirs)) return { ok: false, reason: "first sentence restates their message" };
   const unknownCodeR = backticked(c).find((id) => !`${post.title || ""}\n${post.body || ""}\n${ours}\n${theirs}`.toLowerCase().includes(id));
@@ -248,7 +258,7 @@ function validateReply({ reply, theirs = "", ours = "", post = {}, recent = [], 
 }
 
 module.exports = {
-  validateReply, PROMO, EXPERIENCE_OPENER, SENSITIVE_DOMAIN, isGarbled, restatesTheirs, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
+  validateReply, IDENTITY_CLAIM, IDENTITY_SOLICITATION, PROMO, EXPERIENCE_OPENER, SENSITIVE_DOMAIN, isGarbled, restatesTheirs, VAGUE_ATTRIBUTION, AGREEMENT_OPENER, CONFIG_LOOKUP,
   isSelfReferential, isNearDuplicate, validateComment, validatePostText,
   similarity, containment, numTokens, OVERCLAIM, SPECULATIVE, ADVICE, contentTokens, lastSentence, endsInTemplateQuestion, TEMPLATE_QUESTION, GENERIC_PRAISE,
 };
