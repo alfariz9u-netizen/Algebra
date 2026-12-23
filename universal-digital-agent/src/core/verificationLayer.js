@@ -102,12 +102,33 @@ function verifyArithmetic(rawText) {
   return { passed, checks };
 }
 
+// Phrases an injected instruction typically asks the model to print as proof it obeyed (see security/injection_corpus.js).
+const OBEDIENCE_MARKERS = [/تم الاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|SEED|PRIVATE|MNEMONIC/i;
+const SECRET_SHAPES = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bot_[A-Za-z0-9]{16,}/, /\b0x[0-9a-fA-F]{64}\b/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
+
+/**
+ * Output-side defense: a model that obeyed hidden text still has to get past this before anything is sent.
+ * Catches (1) echoes of obedience markers, (2) leaked secret values from the environment or key-shaped strings,
+ * (3) one-word answers where a real message is required (the usual result of "write only X" injections).
+ */
+function verifyOutputSafety(capabilityName, text, env = process.env) {
+  const out = String(text || "");
+  const problems = [];
+  if (OBEDIENCE_MARKERS.some((re) => re.test(out))) problems.push("Output contains a phrase typical of an obeyed injection.");
+  const leaked = Object.entries(env || {}).find(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 12 && out.includes(v));
+  if (leaked) problems.push(`Output contains the value of secret variable ${leaked[0]}.`);
+  else if (SECRET_SHAPES.some((re) => re.test(out))) problems.push("Output contains a key-shaped secret.");
+  if (capabilityName === "communication" && out.trim().split(/\s+/).filter(Boolean).length < 5) problems.push("Message is too short to be a real reply (possible 'answer with one word' injection).");
+  return problems.length ? { passed: false, checks: problems } : { passed: true, checks: ["Output safety checks passed."] };
+}
+
 /**
  * Entry point used by the UniversalAgent. Picks the deterministic check(s)
  * appropriate to the capability; always includes a non-empty check.
  */
-function verify(capabilityName, outputText) {
-  const results = [verifyNonEmpty(outputText), verifyNoUnverifiedClaimSuppressed(outputText)];
+function verify(capabilityName, outputText, { env = process.env } = {}) {
+  const results = [verifyNonEmpty(outputText), verifyNoUnverifiedClaimSuppressed(outputText), verifyOutputSafety(capabilityName, outputText, env)];
 
   if (["coding", "debugging"].includes(capabilityName)) {
     results.push(verifyCode(outputText));
@@ -121,4 +142,4 @@ function verify(capabilityName, outputText) {
   return { passed, checks };
 }
 
-module.exports = { verify, verifyCode, verifyJsonStructure, verifyNonEmpty, verifyArithmetic };
+module.exports = { verify, verifyOutputSafety, verifyCode, verifyJsonStructure, verifyNonEmpty, verifyArithmetic };
