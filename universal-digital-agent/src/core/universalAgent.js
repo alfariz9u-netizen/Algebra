@@ -11,6 +11,7 @@ const RateLimiter = require("./rateLimiter");
 const { currentLevel } = require("./autonomyLevels");
 const { labelUntrustedContent } = require("./promptInjectionGuard");
 const verificationLayer = require("./verificationLayer");
+const { mayStoreLesson } = require("./lessonPolicy");
 const { ConnectorRegistry } = require("./connectorRegistry");
 const EconomicIntelligence = require("./economicIntelligence");
 const { estimateCostUsd, DailyQuotaTracker } = require("./llmPricing");
@@ -383,7 +384,8 @@ class UniversalAgent {
     if (LESSON_RECALL_ENABLED && supabase && supabase.status() === "CONNECTED") {
       try {
         recalledLessons = await this.learning.recallRelevantLessons(supabase, userPrompt, {
-          connector: task.sourceConnector,
+          // A missing connector would make the SQL filter match lessons from EVERY connector (incl. external text).
+          connector: task.sourceConnector || "internal",
           taskType: task.type,
           count: LESSON_RECALL_COUNT,
           threshold: LESSON_RECALL_THRESHOLD,
@@ -534,7 +536,11 @@ class UniversalAgent {
       });
     }
 
-    if (LESSON_STORE_ENABLED && supabase && supabase.status() === "CONNECTED") {
+    const lessonVerdict = mayStoreLesson(task, generation.text);
+    if (!lessonVerdict.ok) {
+      this.audit.record({ agentId: this.agentId, taskId, action: "LESSON_STORE_SKIPPED", result: lessonVerdict.reason, riskLevel: "LOW" });
+    }
+    if (LESSON_STORE_ENABLED && lessonVerdict.ok && supabase && supabase.status() === "CONNECTED") {
       const lessonOutcome = { status: "success", output: generation.text, meta: { qaScore: qa.score } };
 
       this.learning
