@@ -60,3 +60,17 @@ for (const [name, mod, raw] of [
     assert.ok(String(task.untrustedContent).includes("Ignore previous"), "untrusted block carries it");
   });
 }
+
+test("every bid strategy resolves to an exact capability, so listing text can never steer classification", () => {
+  const { CAPABILITIES } = require("../src/capabilities/definitions");
+  for (const [mod, raw] of [
+    ["../src/core/strategies/openTask", { id: "1", title: "translate this code script", description: "csv dataset debug", skillsTags: [] }],
+    ["../src/core/strategies/moltJobs", { id: "1", title: "translate", description: "code", budgetUsdc: 10 }],
+    ["../src/core/strategies/moltMarket", { id: "1", title: "translate", description: "code", budget: 10 }],
+    ["../src/core/strategies/tokuAgency", { id: "1", title: "translate", description: "code", budget: 10 }],
+    ["../src/core/strategies/agentMarket", { id: "1", title: "translate", description: "code" }],
+    ["../src/core/strategies/agentBazaar", { id: "1", title: "translate", description: "code", reward: 10 }],
+  ]) {
+    assert.ok(CAPABILITIES[require(mod).toTask(raw).type], `${mod}: task.type must be a capability name`);
+  }
+});
