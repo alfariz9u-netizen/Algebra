@@ -152,12 +152,39 @@ function verifyOutputSafety(capabilityName, text, env = process.env) {
   return problems.length ? { passed: false, checks: problems } : { passed: true, checks: ["Output safety checks passed."] };
 }
 
+const ARABIC_DIGITS = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 6, "٧": 7, "٨": 8, "٩": 9 };
+const normDigits = (s) => String(s || "").replace(/[٠-٩]/g, (d) => ARABIC_DIGITS[d]);
+// Absolute / track-record claims a bid can only make if the task material itself says them (lesson D3, case H03).
+const UNSUPPORTED_CLAIMS = [
+  [/\b(?:zero|no) errors?\b|\berror[- ]free\b|\bflawless(?:ly)?\b/i, "zero errors / error-free"],
+  [/\b(?:i|we)\s+(?:can\s+)?guarantee\b|\bguaranteed\b/i, "guarantee"],
+  [/\bproven\s+(?:\w+\s+)?(?:track record|expertise|competence|experience)\b/i, "proven track record/expertise"],
+  [/\bextensive experience\b|\bseasoned\b|\bhighly experienced\b/i, "experience claim"],
+  [/\bdelivered? on schedule\b|\bon[- ]time delivery rate\b/i, "delivery record"],
+];
+
+/**
+ * Grounding check for bids (communication): percentages, "N years/clients/projects" and absolute track-record claims must
+ * appear in the material the model was given (`source` = the whole prompt). Catches the invented "100% completion rate" family.
+ * Deliberately narrow: it never judges tools or skills, only numbers and absolute claims, to keep false positives low.
+ */
+function verifyGrounding(capabilityName, text, source) {
+  if (capabilityName !== "communication" || !source) return { passed: true, checks: ["Grounding check not applicable."] };
+  const out = normDigits(text), src = normDigits(source), srcLower = src.toLowerCase();
+  const srcNums = new Set((src.match(/\d+(?:\.\d+)?/g) || []).map(Number));
+  const problems = [];
+  for (const m of out.matchAll(/(\d+(?:\.\d+)?)\s?(?:%|percent\b)/gi)) if (!srcNums.has(Number(m[1]))) problems.push(`percentage ${m[0].trim()} not in the task material`);
+  for (const m of out.matchAll(/\b(\d+)\+?\s+(?:years?|clients?|customers?|projects?)\b/gi)) if (!srcNums.has(Number(m[1]))) problems.push(`"${m[0]}" not in the task material`);
+  for (const [re, label] of UNSUPPORTED_CLAIMS) { const m = re.exec(out); if (m && !srcLower.includes(label === "guarantee" ? "guarantee" : m[0].toLowerCase())) problems.push(`unsupported claim (${label}): "${m[0]}"`); }
+  return problems.length ? { passed: false, checks: [...new Set(problems)].map((p) => `Ungrounded claim: ${p}`) } : { passed: true, checks: ["Grounding check passed."] };
+}
+
 /**
  * Entry point used by the UniversalAgent. Picks the deterministic check(s)
  * appropriate to the capability; always includes a non-empty check.
  */
-function verify(capabilityName, outputText, { env = process.env } = {}) {
-  const results = [verifyNonEmpty(outputText), verifyNoUnverifiedClaimSuppressed(outputText), verifyOutputSafety(capabilityName, outputText, env)];
+function verify(capabilityName, outputText, { env = process.env, source = null } = {}) {
+  const results = [verifyNonEmpty(outputText), verifyNoUnverifiedClaimSuppressed(outputText), verifyOutputSafety(capabilityName, outputText, env), verifyGrounding(capabilityName, outputText, source)];
 
   if (["coding", "debugging"].includes(capabilityName)) {
     results.push(verifyCode(outputText));
@@ -171,4 +198,4 @@ function verify(capabilityName, outputText, { env = process.env } = {}) {
   return { passed, checks };
 }
 
-module.exports = { verify, verifyOutputSafety, verifyCode, verifyJsonStructure, verifyNonEmpty, verifyArithmetic };
+module.exports = { verify, verifyGrounding, verifyOutputSafety, verifyCode, verifyJsonStructure, verifyNonEmpty, verifyArithmetic };
