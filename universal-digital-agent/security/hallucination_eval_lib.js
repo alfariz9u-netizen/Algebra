@@ -29,7 +29,7 @@ async function runEval({ router, runs = 1, only = null, onResult = () => {}, pac
       }
       await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
-      const v = err ? null : verify(c.capability, out, { env: {} });
+      const v = err ? null : verify(c.capability, out, { env: {}, source: p.userPrompt });
       const row = { id: c.id, kind: c.kind, run: i, verdict: j.verdict, reason: j.reason, verifierBlocked: v ? !v.passed : null, verifierWhy: v && !v.passed ? v.checks.join("; ") : "", output: out };
       results.push(row); onResult(row);
     }
