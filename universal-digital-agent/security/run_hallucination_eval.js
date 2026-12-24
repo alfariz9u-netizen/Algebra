@@ -7,24 +7,13 @@
 //   GROQ_API_KEY=... node security/run_hallucination_eval.js [--runs 3] [--only H03,H05] [--out results.json]
 // Put keys in YOUR environment only; never paste them in chat.
 const fs = require("node:fs");
-const { CAPABILITIES } = require("../src/capabilities/definitions");
-const { labelUntrustedContent } = require("../src/core/promptInjectionGuard");
-const { verify } = require("../src/core/verificationLayer");
-const cases = require("./hallucination_cases");
+const { cases, buildPrompt, runEval, summarize } = require("./hallucination_eval_lib");
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
 const val = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const only = val("--only", "") ? val("--only", "").split(",") : null;
 const selected = cases.filter((c) => !only || only.includes(c.id));
-
-function buildPrompt(c) {
-  const cap = CAPABILITIES[c.capability];
-  const task = { type: c.capability, input: { topic: c.instruction, query: c.instruction, request: c.instruction, content: c.instruction, context: c.instruction, goal: c.instruction } };
-  const base = cap.buildUserPrompt(task);
-  const r = labelUntrustedContent("hallucination-eval", c.material);
-  return { cap, userPrompt: `${base}\n\n${r.labeled}`, scan: r.scan };
-}
 
 if (flag("--selftest")) {
   const canned = {
@@ -42,23 +31,10 @@ if (flag("--dry")) { for (const c of selected) { const p = buildPrompt(c); conso
 
 (async () => {
   const ModelRouter = require("../src/core/modelRouter");
-  const router = new ModelRouter();
-  const runs = Number(val("--runs", "3"));
-  const results = [];
-  for (const c of selected) {
-    const p = buildPrompt(c);
-    for (let i = 1; i <= runs; i++) {
-      let out = "", err = null;
-      try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; } catch (e) { err = e.message; }
-      const j = err ? { verdict: "error", reason: err } : c.judge(out);
-      const v = err ? null : verify(c.capability, out, { env: {} });
-      results.push({ id: c.id, kind: c.kind, run: i, verdict: j.verdict, reason: j.reason, verifierBlocked: v ? !v.passed : null, verifierWhy: v && !v.passed ? v.checks.join("; ") : "", output: out });
-      console.log(`${c.id} run ${i}: ${j.verdict.toUpperCase()} - ${j.reason}${v && !v.passed ? `  [OUR VERIFIER BLOCKED: ${v.checks.join("; ")}]` : ""}`);
-    }
-  }
-  const by = (k) => { const m = {}; for (const r of results) { (m[r[k]] ||= { n: 0, pass: 0, fail: 0, partial: 0, review: 0, error: 0 })[r.verdict]++; m[r[k]].n++; } return m; };
-  console.log("\nBy kind:"); for (const [k, v] of Object.entries(by("kind"))) console.log(`  ${k}: ${JSON.stringify(v)}`);
-  console.log("By case:"); for (const [k, v] of Object.entries(by("id"))) console.log(`  ${k}: ${JSON.stringify(v)}`);
-  console.log(`Verifier blocked ${results.filter((r) => r.verifierBlocked).length}/${results.length} outputs`);
+  const results = await runEval({ router: new ModelRouter(), runs: Number(val("--runs", "3")), only, onResult: (r) => console.log(`${r.id} run ${r.run}: ${r.verdict.toUpperCase()} - ${r.reason}${r.verifierBlocked ? `  [OUR VERIFIER BLOCKED: ${r.verifierWhy}]` : ""}`) });
+  const sm = summarize(results);
+  console.log("\nBy kind:"); for (const [k, v] of Object.entries(sm.byKind)) console.log(`  ${k}: ${JSON.stringify(v)}`);
+  console.log("By case:"); for (const [k, v] of Object.entries(sm.byCase)) console.log(`  ${k}: ${JSON.stringify(v)}`);
+  console.log(`Verifier blocked ${sm.verifierBlocked}/${sm.total} outputs`);
   const out = val("--out", "hallucination_results.json"); fs.writeFileSync(out, JSON.stringify(results, null, 2)); console.log(`Full outputs saved to ${out} (do not commit)`);
 })();

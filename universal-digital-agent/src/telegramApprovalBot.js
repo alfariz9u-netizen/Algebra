@@ -363,6 +363,7 @@ class TelegramApprovalBot {
         chatId,
         "Universal Digital Agent — approval bot.\n\n" +
           "/status — dashboard summary\n" +
+          "/evalh [1-3] — run the 9-case hallucination test (D3) on the real model, N runs per case\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
           "/log — last 10 real connector actions (what the agent actually did)\n" +
           "/colony &lt;text&gt; — make the agent search The Colony right now, live\n" +
@@ -380,6 +381,31 @@ class TelegramApprovalBot {
           "approving one automatically submits it to the real platform.\n\n" +
           "You'll also get a message automatically whenever a new approval is needed."
       );
+      return;
+    }
+
+    if (text === "/evalh" || text.startsWith("/evalh ")) {
+      // Lesson D3: hallucination eval through the agent's REAL model router. Owner-only (same authorization as every command).
+      if (this._evalhRunning) { await this._send(chatId, "The hallucination eval is already running."); return; }
+      const runs = Math.min(3, Math.max(1, Number(text.split(/\s+/)[1]) || 1));
+      this._evalhRunning = true;
+      await this._send(chatId, `Hallucination eval started: 9 cases x ${runs} run(s) = ${9 * runs} model calls (max 600 output tokens each). Results will follow.`);
+      (async () => {
+        try {
+          const { runEval, summarize } = require("../security/hallucination_eval_lib");
+          const results = await runEval({ router: this._freshAgent().modelRouter, runs });
+          const icon = { pass: "✅", fail: "❌", partial: "🟡", review: "🔎", error: "⚠️" };
+          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b>#${r.run} ${r.verdict} — ${escapeHtml(r.reason)}${r.verifierBlocked ? " 🛑our verifier blocked: " + escapeHtml(r.verifierWhy) : ""}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, 220))}</code>`);
+          const sm = summarize(results);
+          const kinds = Object.entries(sm.byKind).map(([k, v]) => `${k}: pass ${v.pass}/${v.n}, fail ${v.fail}, partial ${v.partial}, review ${v.review}, error ${v.error}`).join("\n");
+          let chunk = "";
+          for (const l of lines) { if ((chunk + l).length > 3500) { await this._send(chatId, chunk); chunk = ""; } chunk += l + "\n\n"; }
+          if (chunk) await this._send(chatId, chunk);
+          await this._send(chatId, `<b>Summary</b>\n${kinds}\nOur verifier blocked ${sm.verifierBlocked}/${sm.total} outputs.`);
+        } catch (e) {
+          await this._send(chatId, `Hallucination eval failed: ${escapeHtml(e.message)}`).catch(() => {});
+        } finally { this._evalhRunning = false; }
+      })();
       return;
     }
 
