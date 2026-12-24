@@ -13,13 +13,21 @@ function buildPrompt(c) {
 }
 
 /** Runs the cases through `router.generate` (the agent's real ModelRouter). Sequential, so it never bursts the provider. */
-async function runEval({ router, runs = 1, only = null, onResult = () => {} }) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const RATE_LIMITED = /rate limit|429|try again in|too many requests/i;
+
+/** Providers allow ~10 requests/minute on the free tier: pace calls and retry rate-limit errors instead of recording them as results. */
+async function runEval({ router, runs = 1, only = null, onResult = () => {}, paceMs = 7000, retryWaitMs = 15000, maxAttempts = 4 }) {
   const results = [];
   for (const c of cases.filter((x) => !only || only.includes(x.id))) {
     const p = buildPrompt(c);
     for (let i = 1; i <= runs; i++) {
       let out = "", err = null;
-      try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; } catch (e) { err = e.message; }
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        err = null;
+        try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
+      }
+      await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
       const v = err ? null : verify(c.capability, out, { env: {} });
       const row = { id: c.id, kind: c.kind, run: i, verdict: j.verdict, reason: j.reason, verifierBlocked: v ? !v.passed : null, verifierWhy: v && !v.passed ? v.checks.join("; ") : "", output: out };

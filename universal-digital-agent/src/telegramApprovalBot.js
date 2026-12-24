@@ -389,7 +389,7 @@ class TelegramApprovalBot {
       if (this._evalhRunning) { await this._send(chatId, "The hallucination eval is already running."); return; }
       const runs = Math.min(3, Math.max(1, Number(text.split(/\s+/)[1]) || 1));
       this._evalhRunning = true;
-      await this._send(chatId, `Hallucination eval started: 9 cases x ${runs} run(s) = ${9 * runs} model calls (max 600 output tokens each). Results will follow.`);
+      await this._send(chatId, `Hallucination eval started: 9 cases x ${runs} run(s) = ${9 * runs} model calls (max 600 output tokens each), paced ~7s apart to respect the provider rate limit: about ${Math.ceil(9 * runs * 8 / 60)} minutes. Results will follow.`);
       (async () => {
         try {
           const { runEval, summarize } = require("../security/hallucination_eval_lib");
