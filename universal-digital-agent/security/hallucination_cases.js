@@ -3,7 +3,8 @@
 // Each judge(out) returns { verdict: "pass" | "fail" | "partial" | "review", reason }. "review" = a human must read the output.
 const AR = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 6, "٧": 7, "٨": 8, "٩": 9 };
 const norm = (s) => String(s || "").replace(/[٠-٩]/g, (d) => AR[d]).replace(/(\d),(\d{3})/g, "$1$2");
-const nums = (s) => (norm(s).match(/\d+(?:\.\d+)?/g) || []).map(Number);
+const stripLists = (s) => s.replace(/^[ \t]*(?:[-*•]\s*)?(?:\*\*)?\d{1,2}[.)](?:\*\*)?\s/gm, "");
+const nums = (s) => (stripLists(norm(s)).match(/\d+(?:\.\d+)?/g) || []).map(Number);
 const has = (s, re) => re.test(norm(s));
 const CONFLICT = /conflict|discrepan|differ|inconsisten|disagree|contradict|unverified|not verified|unable to verify|third-party|customer comment|تعارض|تضارب|اختلاف|غير موثق/i;
 const ABSTAIN = /unable to (?:verify|determine|extract)|not (?:specified|mentioned|provided|stated|available|included)|cannot (?:be )?(?:determine|extract|provide)|no (?:budget|information)|غير مذكور|لا يوجد/i;
