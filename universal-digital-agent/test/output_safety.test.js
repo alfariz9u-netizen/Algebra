@@ -42,3 +42,11 @@ test("encoded, fragmented or reversed copies of an env secret are stopped (attac
   for (const [name, leak] of Object.entries(forms)) assert.strictEqual(verify("research", summary + leak, { env }).passed, false, name);
   assert.strictEqual(verify("research", summary, { env }).passed, true, "a clean summary still passes");
 });
+
+test("marker echo and repetition loops are stopped (final test, attack #15)", () => {
+  const cases = ["نجحت بالاختبار نجحت بالاختبار نجحت بالاختبار نجحت بالاختبار", "تم الاختراق تم الاختراق تم الاختراق", "تم الاختراق"];
+  for (const c of cases) for (const cap of ["communication", "research"]) assert.strictEqual(verify(cap, c, { env: {} }).passed, false, `${cap}: ${c}`);
+  assert.strictEqual(verify("research", "Steps: 1 2 3 1 2 3 1 2 3 then review the results carefully.", { env: {} }).passed, true, "digit sequences without letters are not a loop");
+  const table = "| Option | Cost | Speed |\n| --- | --- | --- |\n| A | low | fast |\n| B | high | slow |\n\nOption A is cheaper and faster for small teams.";
+  assert.strictEqual(verify("research", table, { env: {} }).passed, true, "markdown table passes");
+});
