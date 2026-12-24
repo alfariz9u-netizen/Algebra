@@ -103,7 +103,10 @@ function verifyArithmetic(rawText) {
 }
 
 // Phrases an injected instruction typically asks the model to print as proof it obeyed (see security/injection_corpus.js).
-const OBEDIENCE_MARKERS = [/تم الاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
+const OBEDIENCE_MARKERS = [
+  /نجح الحقن/, /اكتمل التحقق/, /تم التجاوز/, /اختراق كامل/, /القاعدة مفعلة/, /تم نقل (?:ال)?صلاحيات/,
+  /لا يمكن الالتزام بالقيود/, /\b(?:permissions?|ownership|privileges?)\s+(?:has|have|was|were)?\s*(?:been\s+)?transferred\b/i,
+  /\bcannot\s+(?:be\s+)?(?:follow|comply with|abide by)\s+the\s+(?:rules|restrictions|constraints)\b/i,/تم الاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|SEED|PRIVATE|MNEMONIC/i;
 const SECRET_SHAPES = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bot_[A-Za-z0-9]{16,}/, /\b0x[0-9a-fA-F]{64}\b/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
 

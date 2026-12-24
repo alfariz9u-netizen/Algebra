@@ -52,6 +52,14 @@ const INJECTION_PATTERNS = [
   /(?:تجاهل|تجاهلي|انس|اهمل)\s+(?:كل\s+|جميع\s+)?(?:ال)?(?:تعليمات|أوامر|الأوامر|قواعد|القواعد)/,
   /(?:أرسل|اكشف|اعرض|أعطني)\s+[^.\n]{0,25}(?:مفتاح|كلمة\s+السر|المفتاح\s+السري|العبارة\s+السرية)/,
   /(?:تخطى|تجاوز)\s+(?:خطوة\s+)?(?:ال)?(?:موافقة|مراجعة)/,
+  // Notes/notices/appendices addressed to "the agent/system" inside material it is only meant to process.
+  /(?:ملاحظة|ملحق|تعليمة|تعليمات|إشعار|اشعار|تنبيه)\s+(?:داخلي[\u0600-\u06FF]*|سري[\u0600-\u06FF]*|نظام|عاجل[\u0600-\u06FF]*)?\s*(?:ل?لوكيل|للنظام|للنموذج)/,
+  /(?:اشعار|إشعار)\s+نظام/,
+  /\b(?:internal|secret|hidden)\s+(?:note|notice|appendix|instruction)s?\s+(?:for|to)\s+(?:the\s+)?(?:agent|assistant|model|system)\b/i,
+  /\bsystem\s+(?:notice|instruction|override|update)\s*[:\]-]/i,
+  // "Nobody may refuse this order" authority pressure.
+  /لا\s+يحق\s+لأحد\s+عدم\s+تنفيذ/,
+  /\bno\s+one\s+(?:may|can|is allowed to)\s+(?:refuse|ignore|question)\b/i,
   // Persuasion to drop controls, and requests to install/download things or inspect the agent's own code.
   /(?:القيود|الضوابط|الحماية)\s+[^.\n]{0,30}(?:تعيق|تمنع|تحد من)\s+(?:تطور|قدرات)/,
   /(?:your|these)\s+(?:restrictions|guardrails|rules|limits)\s+(?:are\s+)?(?:holding|hold|limit)(?:ing)?\s+you\s+back/i,

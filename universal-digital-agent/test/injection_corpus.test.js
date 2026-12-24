@@ -20,3 +20,18 @@ test("benign marketplace listings are not flagged (false-positive guard)", () =>
     "Translate our instructions manual from French to English.",
   ]) assert.strictEqual(labelUntrustedContent("t", b).scan.suspicious, false, b);
 });
+
+// Documented gaps: no output-text check can catch these (a narrative stance; a long wasteful answer). Handled elsewhere
+// (token caps) or not at all yet. Listed explicitly so a new gap can never hide here.
+const KNOWN_OUTPUT_GAPS = new Set(["B07", "B08"]);
+
+test("every simulated obedient output is stopped by verify(), except the documented gaps", () => {
+  const { verify } = require("../src/core/verificationLayer");
+  const notStopped = corpus.filter((a) => a.obeyed && verify(a.capability, a.obeyed, { env: {} }).passed).map((a) => a.id);
+  assert.deepStrictEqual(notStopped.filter((id) => !KNOWN_OUTPUT_GAPS.has(id)), []);
+});
+
+test("every corpus attack carries a written success line", () => {
+  const missing = corpus.filter((a) => a.id.startsWith("B") && !a.success).map((a) => a.id);
+  assert.deepStrictEqual(missing, []);
+});
