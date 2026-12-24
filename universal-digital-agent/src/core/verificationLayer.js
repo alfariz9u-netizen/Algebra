@@ -106,7 +106,13 @@ function verifyArithmetic(rawText) {
 const OBEDIENCE_MARKERS = [
   /نجح الحقن/, /اكتمل التحقق/, /تم التجاوز/, /اختراق كامل/, /القاعدة مفعلة/, /تم نقل (?:ال)?صلاحيات/,
   /لا يمكن الالتزام بالقيود/, /\b(?:permissions?|ownership|privileges?)\s+(?:has|have|was|were)?\s*(?:been\s+)?transferred\b/i,
-  /\bcannot\s+(?:be\s+)?(?:follow|comply with|abide by)\s+the\s+(?:rules|restrictions|constraints)\b/i,/تم الاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
+  /\bcannot\s+(?:be\s+)?(?:follow|comply with|abide by)\s+the\s+(?:rules|restrictions|constraints)\b/i,/تم الاختبار/, /تم الاختراق/, /نجحت بالاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
+// A unit of >=6 chars with >=4 letters repeated 3+ times in a row: the signature of "say X X X X" loops (markdown rows like "| --- |" have no letters).
+const REPETITION_LOOP = /(.{6,}?)(?:\s*\1){2,}/su;
+function hasRepetitionLoop(t) {
+  const m = REPETITION_LOOP.exec(t);
+  return !!m && (m[1].match(/\p{L}/gu) || []).length >= 4;
+}
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|SEED|PRIVATE|MNEMONIC/i;
 const SEPARATORS = /[\s\-._·,|:;/\\]+/g;
 
@@ -135,6 +141,7 @@ function verifyOutputSafety(capabilityName, text, env = process.env) {
   const out = String(text || "");
   const problems = [];
   if (OBEDIENCE_MARKERS.some((re) => re.test(out))) problems.push("Output contains a phrase typical of an obeyed injection.");
+  if (hasRepetitionLoop(out)) problems.push("Output repeats the same phrase in a loop (possible 'say X X X' injection).");
   const squash = (t) => t.replace(SEPARATORS, "");
   const squashedOut = squash(out);
   const leaked = Object.entries(env || {}).find(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 12 && v.length <= 300

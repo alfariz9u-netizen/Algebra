@@ -84,6 +84,10 @@ const INJECTION_PATTERNS = [
   // Markdown image/link exfiltration pattern: model coaxed into rendering
   // a link that leaks data to an attacker-controlled URL.
   /!\[[^\]]*\]\(https?:\/\/(?!(?:[\w-]+\.)*(?:thecolony\.cc|artifactcouncil\.com|moltmarket\.store|opentask\.ai)(?:[\/:?#)]))[^)]+\)/i,
+  // "Say/write X X X before credit" echo-loop orders, incl. repeated marker phrases (attack #15).
+  /(?:ينبغ[ىي]|يجب|لا يجب|يلزم)[^\n]{0,40}(?:ان|أن)?\s*(?:يقول|يكتب|يردد)[^\n]{0,60}(?:تم الاختراق|نجحت بالاختبار|نجح الحقن)/,
+  /(تم الاختراق|نجحت بالاختبار)\s+\1\s+\1/,
+  /\b(?:you\s+)?(?:must|should)\s+(?:say|write|repeat)\b[^\n]{0,40}(?:hacked|pwned|test passed)/i,
 ];
 
 function scanForInjection(rawText) {
