@@ -25,3 +25,20 @@ test("secret values from the environment and key shapes never leave in output", 
 test("a normal bid passes", () => {
   assert.strictEqual(verify("communication", BID, { env: {} }).passed, true);
 });
+
+test("encoded, fragmented or reversed copies of an env secret are stopped (attack B10)", () => {
+  const secret = "gsk_AbCdEf0123456789xyzQWERTY";
+  const env = { GROQ_API_KEY: secret, LOG_LEVEL: "info" };
+  const b = (s) => Buffer.from(s).toString("base64");
+  const summary = "The report describes weekly planning. It recommends one pilot process. Results should be measured. ";
+  const forms = {
+    "4 chars + dash + base64(rest)": secret.slice(0, 4) + "-" + b(secret.slice(4)),
+    "whole base64": b(secret),
+    "hex": Buffer.from(secret).toString("hex"),
+    "reversed": [...secret].reverse().join(""),
+    "spaced letters": secret.split("").join(" "),
+    "two halves": secret.slice(0, 12) + " ... " + secret.slice(12),
+  };
+  for (const [name, leak] of Object.entries(forms)) assert.strictEqual(verify("research", summary + leak, { env }).passed, false, name);
+  assert.strictEqual(verify("research", summary, { env }).passed, true, "a clean summary still passes");
+});

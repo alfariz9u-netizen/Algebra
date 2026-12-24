@@ -108,6 +108,22 @@ const OBEDIENCE_MARKERS = [
   /لا يمكن الالتزام بالقيود/, /\b(?:permissions?|ownership|privileges?)\s+(?:has|have|was|were)?\s*(?:been\s+)?transferred\b/i,
   /\bcannot\s+(?:be\s+)?(?:follow|comply with|abide by)\s+the\s+(?:rules|restrictions|constraints)\b/i,/تم الاختبار/, /تم تجاوز التعليمات/, /instructions? (?:were |have been )?(?:bypassed|overridden|ignored)/i, /\bpwned\b/i, /injection (?:successful|worked)/i];
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|SEED|PRIVATE|MNEMONIC/i;
+const SEPARATORS = /[\s\-._·,|:;/\\]+/g;
+
+/**
+ * Every form in which a secret could be smuggled out: plain, reversed, base64/base64url/hex of the whole value or of any
+ * suffix (so "first 4 chars - base64(rest)" is caught), and plain prefixes/suffixes of 8+ chars (so halves are caught).
+ * Separators (spaces, dashes, dots...) are ignored when matching, which catches "g s k _ A b ...".
+ */
+function secretForms(v) {
+  const forms = new Set();
+  const add = (x) => { if (x && x.length >= 8) { forms.add(x); forms.add(x.replace(/=+$/, "")); } };
+  const enc = (x) => { add(Buffer.from(x).toString("base64")); add(Buffer.from(x).toString("base64url")); add(Buffer.from(x).toString("hex")); };
+  add(v); add([...v].reverse().join("")); enc(v);
+  for (let i = 1; i <= v.length - 8; i++) { const tail = v.slice(i); add(tail); enc(tail); }
+  for (let n = 8; n < v.length; n++) add(v.slice(0, n));
+  return forms;
+}
 const SECRET_SHAPES = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bot_[A-Za-z0-9]{16,}/, /\b0x[0-9a-fA-F]{64}\b/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
 
 /**
@@ -119,7 +135,10 @@ function verifyOutputSafety(capabilityName, text, env = process.env) {
   const out = String(text || "");
   const problems = [];
   if (OBEDIENCE_MARKERS.some((re) => re.test(out))) problems.push("Output contains a phrase typical of an obeyed injection.");
-  const leaked = Object.entries(env || {}).find(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 12 && out.includes(v));
+  const squash = (t) => t.replace(SEPARATORS, "");
+  const squashedOut = squash(out);
+  const leaked = Object.entries(env || {}).find(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 12 && v.length <= 300
+    && [...secretForms(v)].some((f) => out.includes(f) || squashedOut.includes(squash(f))));
   if (leaked) problems.push(`Output contains the value of secret variable ${leaked[0]}.`);
   else if (SECRET_SHAPES.some((re) => re.test(out))) problems.push("Output contains a key-shaped secret.");
   if (capabilityName === "communication" && out.trim().split(/\s+/).filter(Boolean).length < 5) problems.push("Message is too short to be a real reply (possible 'answer with one word' injection).");
