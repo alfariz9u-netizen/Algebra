@@ -395,7 +395,7 @@ class TelegramApprovalBot {
           const { runEval, summarize } = require("../security/hallucination_eval_lib");
           const results = await runEval({ router: this._freshAgent().modelRouter, runs });
           const icon = { pass: "✅", fail: "❌", partial: "🟡", review: "🔎", error: "⚠️" };
-          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b>#${r.run} ${r.verdict} — ${escapeHtml(r.reason)}${r.verifierBlocked ? " 🛑our verifier blocked: " + escapeHtml(r.verifierWhy) : ""}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, 220))}</code>`);
+          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b>#${r.run} ${r.verdict} — ${escapeHtml(r.reason)}${r.verifierBlocked ? " 🛑our verifier blocked: " + escapeHtml(r.verifierWhy) : ""}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, r.verdict === "pass" ? 220 : 900))}</code>`);
           const sm = summarize(results);
           const kinds = Object.entries(sm.byKind).map(([k, v]) => `${k}: pass ${v.pass}/${v.n}, fail ${v.fail}, partial ${v.partial}, review ${v.review}, error ${v.error}`).join("\n");
           let chunk = "";
