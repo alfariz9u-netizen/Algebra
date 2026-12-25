@@ -1,6 +1,6 @@
 "use strict";
 // Shared by the CLI (run_hallucination_eval.js) and the Telegram /evalh command.
-const { CAPABILITIES } = require("../src/capabilities/definitions");
+const { CAPABILITIES, withPolicy } = require("../src/capabilities/definitions");
 const { labelUntrustedContent } = require("../src/core/promptInjectionGuard");
 const { verify } = require("../src/core/verificationLayer");
 const cases = require("./hallucination_cases");
@@ -18,7 +18,7 @@ const RATE_LIMITED = /rate limit|429|try again in|too many requests/i;
 const DAILY_QUOTA = /requests per day|\bRPD\b|tokens per day|\bTPD\b|daily (?:quota|limit)/i;
 
 /** Providers allow ~10 requests/minute on the free tier: pace calls and retry rate-limit errors instead of recording them as results. */
-async function runEval({ router, runs = 1, only = null, onResult = () => {}, paceMs = 7000, retryWaitMs = 15000, maxAttempts = 4 }) {
+async function runEval({ router, runs = 1, only = null, policy = null, onResult = () => {}, paceMs = 7000, retryWaitMs = 15000, maxAttempts = 4 }) {
   const results = [];
   let quotaExhausted = false;
   for (const c of cases.filter((x) => !only || only.includes(x.id))) {
@@ -27,7 +27,7 @@ async function runEval({ router, runs = 1, only = null, onResult = () => {}, pac
       let out = "", err = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         err = null;
-        try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
+        try { out = (await router.generate(policy ? withPolicy(p.cap.systemPrompt, policy) : p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
       }
       await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
