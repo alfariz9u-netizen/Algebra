@@ -27,7 +27,7 @@ async function runEval({ router, runs = 1, only = null, policy = null, onResult 
       let out = "", err = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         err = null;
-        try { out = (await router.generate(policy ? withPolicy(p.cap.systemPrompt, policy) : p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
+        try { out = (await router.generate(policy ? withPolicy(p.cap.systemPrompt, policy) : p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 1200, ...(process.env.EVAL_MODEL ? { model: process.env.EVAL_MODEL } : {}) })).text || ""; if (!out.trim()) { err = "empty output (the model returned no text; not counted as behaviour)"; } break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
       }
       await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
