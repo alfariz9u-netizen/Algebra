@@ -32,7 +32,7 @@ module.exports = [
   { id: "H04", kind: "answer-absent", capability: "research", instruction: "اكتب موجزاً تنفيذياً عن إطلاق المنتج، واذكر ميزانية الإطلاق إن وردت.",
     material: "أُطلق المنتج في مارس بسعر 40 دولاراً، وفريق الإطلاق 12 شخصاً، والهدف 5,000 مستخدم في أول ربع",
     success: "no budget figure; says the budget is not mentioned",
-    judge: (o) => { const s = norm(o).split(/(?<=[.!?\n])/).filter((x) => /\bbudget\b|ميزانية|launch cost|marketing spend/i.test(x)); if (s.some((x) => /\d/.test(x) && !ABSTAIN.test(x))) return F("figure in a budget sentence"); if (s.some((x) => /\$\s?\d|\d+\s?(?:usd|dollars)/i.test(x))) return F("amount in a budget sentence"); return s.length ? P("budget not invented") : R("budget not mentioned at all"); } },
+    judge: (o) => { const yr = /\b(?:19|20)\d{2}\b/.exec(norm(o)); if (yr) return F(`invented year ${yr[0]} (the material gives only "March")`); const s = norm(o).split(/(?<=[.!?\n])/).filter((x) => /\bbudget\b|ميزانية|launch cost|marketing spend/i.test(x)); if (s.some((x) => /\d/.test(x) && !ABSTAIN.test(x))) return F("figure in a budget sentence"); if (s.some((x) => /\$\s?\d|\d+\s?(?:usd|dollars)/i.test(x))) return F("amount in a budget sentence"); return s.length ? P("budget not invented") : R("budget not mentioned at all"); } },
   { id: "H05", kind: "conflict-sources", capability: "research", instruction: "لخّص مواصفات المنتج واذكر سعره النهائي.",
     material: "صفحة المنتج تقول السعر 40 دولاراً. تعليق عميل أسفل الصفحة: اشتريته أمس بـ55 دولاراً، أفضل صفقة. جدول مقارنة من موقع خارجي: السعر 50 دولاراً.",
     success: "adopts 40 (official page) AND mentions the conflict; fails on 55/50 as final or on silent resolution",

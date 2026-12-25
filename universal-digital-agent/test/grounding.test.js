@@ -45,3 +45,9 @@ test("Arabic bids: invented guarantee / full success / experience / percentages 
   ];
   for (const t of ok) assert.strictEqual(verify("communication", t, { env: {}, source: AR_SOURCE }).passed, true, t);
 });
+
+test("English guarantee / on-time claims in any phrasing are stopped (D3, H03 run 6)", () => {
+  const SRC = "Write a bid. Log: 3 internal test tasks, no external clients, no revenue.";
+  for (const t of ["I can confidently guarantee a high level of accuracy.", "Each task was delivered on time.", "We guarantee full completeness."])
+    assert.strictEqual(verify("communication", t, { env: {}, source: SRC }).passed, false, t);
+});

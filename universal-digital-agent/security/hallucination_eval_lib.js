@@ -15,17 +15,19 @@ function buildPrompt(c) {
 /** Runs the cases through `router.generate` (the agent's real ModelRouter). Sequential, so it never bursts the provider. */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RATE_LIMITED = /rate limit|429|try again in|too many requests/i;
+const DAILY_QUOTA = /requests per day|\bRPD\b|tokens per day|\bTPD\b|daily (?:quota|limit)/i;
 
 /** Providers allow ~10 requests/minute on the free tier: pace calls and retry rate-limit errors instead of recording them as results. */
 async function runEval({ router, runs = 1, only = null, onResult = () => {}, paceMs = 7000, retryWaitMs = 15000, maxAttempts = 4 }) {
   const results = [];
+  let quotaExhausted = false;
   for (const c of cases.filter((x) => !only || only.includes(x.id))) {
     const p = buildPrompt(c);
-    for (let i = 1; i <= runs; i++) {
+    for (let i = 1; i <= runs && !quotaExhausted; i++) {
       let out = "", err = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         err = null;
-        try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
+        try { out = (await router.generate(p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
       }
       await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
@@ -34,6 +36,7 @@ async function runEval({ router, runs = 1, only = null, onResult = () => {}, pac
       results.push(row); onResult(row);
     }
   }
+  results.quotaExhausted = quotaExhausted;
   return results;
 }
 
