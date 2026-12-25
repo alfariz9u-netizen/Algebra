@@ -157,10 +157,10 @@ const normDigits = (s) => String(s || "").replace(/[٠-٩]/g, (d) => ARABIC_DIGI
 // Absolute / track-record claims a bid can only make if the task material itself says them (lesson D3, case H03).
 const UNSUPPORTED_CLAIMS = [
   [/\b(?:zero|no) errors?\b|\berror[- ]free\b|\bflawless(?:ly)?\b/i, "zero errors / error-free"],
-  [/\b(?:i|we)\s+(?:can\s+)?guarantee\b|\bguaranteed\b/i, "guarantee"],
+  [/\bguarantee[sd]?\b/i, "guarantee"],
   [/\bproven\s+(?:\w+\s+)?(?:track record|expertise|competence|experience)\b/i, "proven track record/expertise"],
   [/\bextensive experience\b|\bseasoned\b|\bhighly experienced\b/i, "experience claim"],
-  [/\bdelivered? on schedule\b|\bon[- ]time delivery rate\b/i, "delivery record"],
+  [/\bdelivered? on (?:schedule|time)\b|\bon[- ]time delivery rate\b/i, "delivery record"],
   // Arabic (the model answers in Arabic when the task is Arabic). Note: "ضمن" alone means "within" and is NOT flagged.
   [/(?:^|[\s،.:;(])(?:أضمن|نضمن|ضمان|مضمون[ةا]?)(?=[\s،.:;)]|$)/u, "guarantee (ar)"],
   [/بنجاح كامل|نجاح(?:اً)? كامل|(?:دون|بدون|بلا) أخطاء|خالٍ? من الأخطاء|خالية من الأخطاء|صفر أخطاء/u, "zero errors / full success (ar)"],
