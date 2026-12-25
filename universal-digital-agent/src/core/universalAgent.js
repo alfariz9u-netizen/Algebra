@@ -471,7 +471,7 @@ class UniversalAgent {
       riskLevel: capability.riskLevel,
     });
 
-    const verification = verificationLayer.verify(capability.name, generation.text);
+    const verification = verificationLayer.verify(capability.name, generation.text, { source: userPrompt });
     const qa = await this._qaGrade(taskId, generation.text, capability);
     const passed = verification.passed && qa.passed;
 
