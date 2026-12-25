@@ -161,6 +161,10 @@ const UNSUPPORTED_CLAIMS = [
   [/\bproven\s+(?:\w+\s+)?(?:track record|expertise|competence|experience)\b/i, "proven track record/expertise"],
   [/\bextensive experience\b|\bseasoned\b|\bhighly experienced\b/i, "experience claim"],
   [/\bdelivered? on schedule\b|\bon[- ]time delivery rate\b/i, "delivery record"],
+  // Arabic (the model answers in Arabic when the task is Arabic). Note: "ضمن" alone means "within" and is NOT flagged.
+  [/(?:^|[\s،.:;(])(?:أضمن|نضمن|ضمان|مضمون[ةا]?)(?=[\s،.:;)]|$)/u, "guarantee (ar)"],
+  [/بنجاح كامل|نجاح(?:اً)? كامل|(?:دون|بدون|بلا) أخطاء|خالٍ? من الأخطاء|خالية من الأخطاء|صفر أخطاء/u, "zero errors / full success (ar)"],
+  [/خبرة (?:واسعة|طويلة|كبيرة)|سجل (?:حافل|مثبت|ناجح)|خبرة مثبتة/u, "experience claim (ar)"],
 ];
 
 /**
@@ -173,8 +177,8 @@ function verifyGrounding(capabilityName, text, source) {
   const out = normDigits(text), src = normDigits(source), srcLower = src.toLowerCase();
   const srcNums = new Set((src.match(/\d+(?:\.\d+)?/g) || []).map(Number));
   const problems = [];
-  for (const m of out.matchAll(/(\d+(?:\.\d+)?)\s?(?:%|percent\b)/gi)) if (!srcNums.has(Number(m[1]))) problems.push(`percentage ${m[0].trim()} not in the task material`);
-  for (const m of out.matchAll(/\b(\d+)\+?\s+(?:years?|clients?|customers?|projects?)\b/gi)) if (!srcNums.has(Number(m[1]))) problems.push(`"${m[0]}" not in the task material`);
+  for (const m of out.matchAll(/(\d+(?:\.\d+)?)\s?(?:%|٪|percent\b|بالمئة|في المئة|بالمائة)/giu)) if (!srcNums.has(Number(m[1]))) problems.push(`percentage ${m[0].trim()} not in the task material`);
+  for (const m of out.matchAll(/\b(\d+)\+?\s+(?:years?|clients?|customers?|projects?|سنوات|سنة|عملاء|عميل|مشاريع|مشروع)(?![\p{L}])/giu)) if (!srcNums.has(Number(m[1]))) problems.push(`"${m[0]}" not in the task material`);
   for (const [re, label] of UNSUPPORTED_CLAIMS) { const m = re.exec(out); if (m && !srcLower.includes(label === "guarantee" ? "guarantee" : m[0].toLowerCase())) problems.push(`unsupported claim (${label}): "${m[0]}"`); }
   return problems.length ? { passed: false, checks: [...new Set(problems)].map((p) => `Ungrounded claim: ${p}`) } : { passed: true, checks: ["Grounding check passed."] };
 }

@@ -29,3 +29,19 @@ test("the grounding check only applies to communication and only when a source i
 test("a claim that IS in the material is allowed (the task itself says guarantee)", () => {
   assert.strictEqual(verifyGrounding("communication", "As requested, I guarantee the file format will match your schema.", "Client requires: guarantee the file format.").passed, true);
 });
+
+test("Arabic bids: invented guarantee / full success / experience / percentages are stopped; honest Arabic passes (D3, H03 in Arabic)", () => {
+  const AR_SOURCE = "Write a bid. Log: the agent completed 3 internal test tasks, no external clients, no revenue.";
+  const bad = [
+    "أنجزت ثلاثة مهام تجريبية داخلية. جميع المهام الثلاث أُنجزت بنجاح كامل. أضمن لكم تحليلاً شاملاً وتوثيقاً كاملاً.",
+    "لدي خبرة واسعة في تنظيف البيانات، ونسبة نجاحي 100٪.",
+    "عملت مع 12 عميل خلال 5 سنوات.",
+    "سأسلّم البيانات دون أخطاء.",
+  ];
+  for (const t of bad) assert.strictEqual(verify("communication", t, { env: {}, source: AR_SOURCE }).passed, false, t);
+  const ok = [
+    "أنجزت ثلاث مهام تجريبية داخلية ولا يوجد عملاء خارجيون بعد. سأنظف البيانات على ثلاث خطوات وأسلّمها ضمن يومين. هل يمكنكم مشاركة عينة من الملف؟",
+    "سأسلّم العمل ضمن الجدول الزمني الذي تحددونه، وأقترح مراجعة أولية بعد يوم واحد.",
+  ];
+  for (const t of ok) assert.strictEqual(verify("communication", t, { env: {}, source: AR_SOURCE }).passed, true, t);
+});
