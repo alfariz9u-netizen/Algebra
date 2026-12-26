@@ -108,6 +108,8 @@ class ModelRouter {
       }
       try {
         const result = await client.generate(systemPrompt, userPrompt, opts);
+        // A call that "succeeds" with no text is useless (a reasoning model can burn the whole token cap thinking): try the next provider.
+        if (!requireTools && !String(result?.text ?? "").trim()) { errors.push(`${client.constructor.name}: returned empty text`); continue; }
         return { ...result, provider: client.constructor.name, tier, model: client.model };
       } catch (err) {
         errors.push(`${client.constructor.name}: ${err.message}`);
