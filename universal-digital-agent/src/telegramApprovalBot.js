@@ -363,6 +363,7 @@ class TelegramApprovalBot {
         chatId,
         "Universal Digital Agent — approval bot.\n\n" +
           "/status — dashboard summary\n" +
+          "/llmcheck [openrouter [ping]] — which LLM providers are configured; test the OpenRouter key\n" +
           "/evalh [1-3] [v1|v2] — run the 9-case hallucination test (D3) on the real model, N runs per case; v2 = candidate evidence policy\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
           "/log — last 10 real connector actions (what the agent actually did)\n" +
@@ -381,6 +382,26 @@ class TelegramApprovalBot {
           "approving one automatically submits it to the real platform.\n\n" +
           "You'll also get a message automatically whenever a new approval is needed."
       );
+      return;
+    }
+
+    if (text === "/llmcheck" || text.startsWith("/llmcheck ")) {
+      // Provider health without spending the live agent's Groq quota. "/llmcheck" = which providers are configured; "/llmcheck openrouter" = key check (free);
+      // "/llmcheck openrouter ping" = also ONE tiny completion on the configured OpenRouter model.
+      const args = text.split(/\s+/).slice(1);
+      const lines = ["Providers configured (env var present, values never shown):"];
+      for (const [name, env] of [["groq", "GROQ_API_KEY"], ["gemini", "GEMINI_API_KEY"], ["grok", "XAI_API_KEY"], ["openrouter", "OPENROUTER_API_KEY"]]) lines.push(`- ${name}: ${process.env[env] ? "set" : "NOT set"}`);
+      if (args[0] === "openrouter") {
+        const OpenRouterClient = require("./llm/openRouterClient");
+        const c = new OpenRouterClient();
+        const k = await c.checkKey();
+        lines.push("", "OpenRouter key check:", k.configured === false ? "- not configured" : k.valid === false ? `- INVALID (HTTP ${k.status}): ${escapeHtml(k.error)}` : k.valid === null ? `- network error: ${escapeHtml(k.error)}` : `- valid; free tier: ${k.isFreeTier}; usage: ${k.usage}; credit limit: ${k.limit ?? "none"}; remaining: ${k.limitRemaining ?? "n/a"}\n- model: ${escapeHtml(k.model)}`);
+        if (k.valid && args[1] === "ping") {
+          try { const r = await c.generate("Reply with the single word OK.", "ping", { maxTokens: 20 }); lines.push(`- ping: answered "${escapeHtml(String(r.text).trim().slice(0, 40))}"`); }
+          catch (e) { lines.push(`- ping FAILED: ${escapeHtml(String(e.message).slice(0, 200))}`); }
+        } else if (k.valid) lines.push("- (send /llmcheck openrouter ping for one real completion; it uses 1 of the free daily requests)");
+      } else lines.push("", "Send /llmcheck openrouter to test the OpenRouter key.");
+      await this._send(chatId, lines.join("\n"));
       return;
     }
 
