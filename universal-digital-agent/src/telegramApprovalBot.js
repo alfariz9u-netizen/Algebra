@@ -397,7 +397,11 @@ class TelegramApprovalBot {
         const k = await c.checkKey();
         lines.push("", "OpenRouter key check:", k.configured === false ? "- not configured" : k.valid === false ? `- INVALID (HTTP ${k.status}): ${escapeHtml(k.error)}` : k.valid === null ? `- network error: ${escapeHtml(k.error)}` : `- valid; free tier: ${k.isFreeTier}; usage: ${k.usage}; credit limit: ${k.limit ?? "none"}; remaining: ${k.limitRemaining ?? "n/a"}\n- model: ${escapeHtml(k.model)}`);
         if (k.valid && args[1] === "ping") {
-          try { const r = await c.generate("Reply with the single word OK.", "ping", { maxTokens: 20 }); lines.push(`- ping: answered "${escapeHtml(String(r.text).trim().slice(0, 40))}"`); }
+          try {
+            const r = await c.generate("Reply with the single word OK.", "ping", { maxTokens: 400 });
+            const ch = r.raw?.choices?.[0];
+            lines.push(`- ping: answered "${escapeHtml(String(r.text).trim().slice(0, 40))}"`, `- model that answered: ${escapeHtml(String(r.raw?.model || "unknown"))}; finish_reason: ${escapeHtml(String(ch?.finish_reason || "n/a"))}; completion tokens: ${r.usage?.outputTokens ?? "n/a"}${String(r.text).trim() ? "" : "\n- EMPTY TEXT: the call succeeded but returned no content (a reasoning model can spend the whole token cap thinking)"}`);
+          }
           catch (e) { lines.push(`- ping FAILED: ${escapeHtml(String(e.message).slice(0, 200))}`); }
         } else if (k.valid) lines.push("- (send /llmcheck openrouter ping for one real completion; it uses 1 of the free daily requests)");
       } else lines.push("", "Send /llmcheck openrouter to test the OpenRouter key.");

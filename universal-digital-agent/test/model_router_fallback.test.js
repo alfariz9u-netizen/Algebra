@@ -41,3 +41,15 @@ test("opts.provider pins one provider (evaluation never touches the live agent's
   assert.strictEqual(out.provider, "OpenRouterClient");
   assert.deepStrictEqual(calls, ["OpenRouterClient"]);
 });
+
+test("a provider that answers with EMPTY text counts as a failure and the next provider is tried", async () => {
+  const r = new ModelRouter();
+  const calls = [];
+  const fake = (name, text) => ({ constructor: { name }, isConfigured: true, model: "m", generate: async () => { calls.push(name); return { text }; } });
+  r._clientsForTier = () => [fake("GroqClient", "   "), fake("OpenRouterClient", "OK")];
+  const out = await r.generate("s", "u");
+  assert.strictEqual(out.provider, "OpenRouterClient");
+  assert.deepStrictEqual(calls, ["GroqClient", "OpenRouterClient"]);
+  r._clientsForTier = () => [fake("GroqClient", ""), fake("OpenRouterClient", "")];
+  await assert.rejects(() => r.generate("s", "u"), /returned empty text/);
+});
