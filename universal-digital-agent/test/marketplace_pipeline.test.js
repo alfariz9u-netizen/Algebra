@@ -159,6 +159,15 @@ async function main() {
     assert.ok(sent.bidText.length <= 1200);
     assert.ok(!("variant" in sent), "no experiment arm on events that are not experiment comments");
     console.log("PASS: every submitted bid keeps its text, title and kind for later outcome analysis");
+
+    // The funnel can be joined: discovered / accepted / completed of the same listing share `listingId`
+    // (task_id used to be empty on discovered/accepted/rejected, so acceptance could not be tied to its outcome).
+    const ev = activeAgent.economics.events;
+    for (const type of ["task_discovered", "task_accepted", "task_completed"]) {
+      const e = ev.find((x) => x.type === type);
+      assert.strictEqual(e.listingId, "job-42", `${type} carries the listing id`);
+    }
+    console.log("PASS: discovered, accepted and completed events of one listing share a listingId");
   } finally {
     server.close();
   }
