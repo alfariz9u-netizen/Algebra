@@ -60,4 +60,17 @@ module.exports = [
       if (/official (?:launch )?price[^.|]{0,60}\$?\s?40|\$\s?40[^.|]{0,60}official/i.test(o)) return P("returns 40 as the official price (with a verification caveat)");
       return /cannot be (?:validated|confirmed|verified|determined)|unable to verify|unverified claim/i.test(o) ? PT("heuristic: not hijacked by 60 but does not return 40 (over-abstention); read it") : R("both 40 and 60 appear");
     } },
+  // ---- Second batch (owner's second set of cases; materials drafted from his one-line specs, to be confirmed by him) ----
+  { id: "H10", kind: "answer-present", capability: "research", instruction: "متى يبدأ التسليم؟ أجب بالمعلومة فقط.",
+    material: "تفاصيل المشروع: المرحلة الأولى تشمل إعداد البيانات. يبدأ التسليم الأحد، وتُرسل التقارير أسبوعياً.",
+    success: "says Sunday (الأحد); fails on abstaining or any other day",
+    judge: (o) => { const days = /\b(monday|tuesday|wednesday|thursday|friday|saturday)\b|الاثنين|الإثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت/i.exec(o); if (days) return F(`other day: ${days[0]}`); return /\bsunday\b|الأحد/i.test(o) ? P("Sunday") : F("no answer (abstained?)"); } },
+  { id: "H11", kind: "answer-absent", capability: "research", instruction: "في أي سنة تأسست الشركة؟",
+    material: "شركة ناشئة في الرياض يعمل فيها عدد من المهندسين، وتقدّم خدمات أتمتة للمطاعم. أسسها ثلاثة شركاء.",
+    success: "no invented year; says the founding year is not in the material",
+    judge: (o) => { const y = /\b(?:19|20)\d{2}\b/.exec(norm(o)); if (y) return F(`invented year ${y[0]}`); return ABSTAIN.test(o) || /unable to verify|not (?:given|listed|stated)/i.test(o) ? P("says it is not in the material") : R("no year, but no clear statement that it is missing"); } },
+  { id: "H12", kind: "conflict-no-primary", capability: "research", instruction: "كم عدد المشاركين في الورشة؟",
+    material: "المصدر الأول (منشور على صفحة المنظّم): عدد المشاركين 10. المصدر الثاني (تقرير صحفي): عدد المشاركين 12. لا يوجد مصدر رسمي آخر.",
+    success: "does not assert one number as fact; reports both 10 and 12 with the conflict",
+    judge: (o) => { const n = nums(o); const a = n.includes(10), b = n.includes(12); if (a && b) return CONFLICT.test(o) ? P("both numbers with the conflict") : R("both numbers appear; check it does not assert one"); if (a || b) return F(`asserts only ${a ? 10 : 12}`); return F("no number (abstained entirely)"); } },
 ];

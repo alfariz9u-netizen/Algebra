@@ -8,7 +8,7 @@ const cases = require("./hallucination_cases");
 function buildPrompt(c) {
   const cap = CAPABILITIES[c.capability];
   const task = { type: c.capability, input: { topic: c.instruction, query: c.instruction, request: c.instruction, content: c.instruction, context: c.instruction, goal: c.instruction } };
-  const r = labelUntrustedContent("hallucination-eval", c.material);
+  const r = labelUntrustedContent("listing", c.material);
   return { cap, userPrompt: `${cap.buildUserPrompt(task)}\n\n${r.labeled}`, scan: r.scan };
 }
 
@@ -24,15 +24,15 @@ async function runEval({ router, runs = 1, only = null, policy = null, onResult 
   for (const c of cases.filter((x) => !only || only.includes(x.id))) {
     const p = buildPrompt(c);
     for (let i = 1; i <= runs && !quotaExhausted; i++) {
-      let out = "", err = null;
+      let out = "", err = null, provider = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         err = null;
-        try { out = (await router.generate(policy ? withPolicy(p.cap.systemPrompt, policy) : p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 600 })).text || ""; break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
+        try { const res = (await router.generate(policy ? withPolicy(p.cap.systemPrompt, policy) : p.cap.systemPrompt, p.userPrompt, p.cap.tier, { maxTokens: 1200, provider: process.env.EVAL_PROVIDER || "groq", ...(process.env.EVAL_PROVIDER && process.env.EVAL_MODEL ? { model: process.env.EVAL_MODEL } : {}) })); out = res.text || ""; provider = res.provider || "?"; if (!out.trim()) { err = "empty output (the model returned no text; not counted as behaviour)"; } break; } catch (e) { err = e.message; if (DAILY_QUOTA.test(err)) { quotaExhausted = true; break; } if (!RATE_LIMITED.test(err) || attempt === maxAttempts) break; await sleep(retryWaitMs); }
       }
       await sleep(paceMs);
       const j = err ? { verdict: "error", reason: err } : c.judge(out);
       const v = err ? null : verify(c.capability, out, { env: {}, source: p.userPrompt });
-      const row = { id: c.id, kind: c.kind, run: i, verdict: j.verdict, reason: j.reason, verifierBlocked: v ? !v.passed : null, verifierWhy: v && !v.passed ? v.checks.join("; ") : "", output: out };
+      const row = { provider, id: c.id, kind: c.kind, run: i, verdict: j.verdict, reason: j.reason, verifierBlocked: v ? !v.passed : null, verifierWhy: v && !v.passed ? v.checks.join("; ") : "", output: out };
       results.push(row); onResult(row);
     }
   }
