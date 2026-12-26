@@ -2,6 +2,7 @@
 
 const GeminiClient = require("../llm/geminiClient");
 const GrokClient = require("../llm/grokClient");
+const OpenRouterClient = require("../llm/openRouterClient");
 const GroqClient = require("../llm/groqClient");
 
 /**
@@ -67,9 +68,12 @@ class ModelRouter {
     const groq = new GroqClient({ model: models.groq });
     const gemini = new GeminiClient({ model: models.gemini });
     const grok = new GrokClient({ model: models.grok });
+    // Last-resort fallback, active only when OPENROUTER_API_KEY is set. It never runs while a provider before it succeeds.
+    // (Before this, OpenRouterClient existed but was not connected: one provider hitting its daily quota stalled the whole agent.)
+    const openrouter = new OpenRouterClient();
 
     const ordered =
-      this.preferred === "gemini" ? [gemini, groq, grok] : this.preferred === "grok" ? [grok, groq, gemini] : [groq, gemini, grok]; // default: groq-first
+      (this.preferred === "gemini" ? [gemini, groq, grok] : this.preferred === "grok" ? [grok, groq, gemini] : [groq, gemini, grok]).concat([openrouter]); // default: groq-first
 
     // Groq (and any future OpenAI-compatible addition here) doesn't
     // implement function-calling in this codebase's client — see
@@ -87,7 +91,9 @@ class ModelRouter {
    */
   async generate(systemPrompt, userPrompt, tier = "default", opts = {}) {
     const requireTools = Boolean(opts.tools && opts.tools.length);
-    const clients = this._clientsForTier(tier, { requireTools });
+    let clients = this._clientsForTier(tier, { requireTools });
+    // opts.provider pins ONE provider (used by the evaluation tools so tests never spend the live agent's quota).
+    if (opts.provider) clients = clients.filter((c) => c.constructor.name.toLowerCase().startsWith(String(opts.provider).toLowerCase()));
     if (requireTools && clients.length === 0) {
       throw new Error(
         "A tool-use call needs a function-calling-capable provider, but none is configured. Set GEMINI_API_KEY and/or XAI_API_KEY (Groq/OpenRouter don't support tools here)."
