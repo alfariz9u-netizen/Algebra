@@ -371,7 +371,7 @@ class ColonyPresence {
     const recent = [...this.limits.recentTexts("colony", "post"), ...(s.draftTexts || [])];
     let reply = null, feedback = "";
     for (let attempt = 0; attempt < 2; attempt++) {
-      const gen = await this.agent.modelRouter.generate(POST_SYSTEM, buildPostPrompt({ facts: chosen.facts, angle: chosen.topic.angle }) + feedback, "default");
+      const gen = await this.agent.modelRouter.generate(POST_SYSTEM, buildPostPrompt({ facts: chosen.facts, angle: chosen.topic.angle }) + feedback, "default", { source: "colony-post" });
       reply = validatePost(gen.text, chosen.facts, recent);
       if (!reply.skip || reply.reason === "model returned skip") break;
       feedback = `\n\nYour previous answer was rejected: ${reply.reason}. Fix exactly that and answer again.`;
@@ -446,7 +446,7 @@ class ColonyPresence {
       const here = String(full.title || "");
       const relevant = (this.factGroups || []).filter((g) => g.comments !== false && g.match && g.match.test(here)).flatMap((g) => g.facts);
       if (relevant.filter((f) => numTokens(f.text).length).length < 2) { this._note("comment", "no market fact matches the thread title"); continue; }
-      const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts: relevant }), "default");
+      const gen = await this.agent.modelRouter.generate(COMMENT_SYSTEM, buildCommentPrompt({ post: full, facts: relevant }), "default", { source: "colony-comment" });
       const reply = validateComment(gen.text, { post: full, facts: relevant, recent });
       if (reply.skip) { this._note("comment", `validation: ${reply.reason}`); continue; }
 

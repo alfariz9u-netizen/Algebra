@@ -363,6 +363,7 @@ class TelegramApprovalBot {
         chatId,
         "Universal Digital Agent — approval bot.\n\n" +
           "/status — dashboard summary\n" +
+          "/usage — model requests made today, by source (measurement only)\n" +
           "/llmcheck [openrouter [ping]] — which LLM providers are configured; test the OpenRouter key\n" +
           "/evalh [1-3] [v1|v2] [H10,H11] — run the hallucination test (D3) on the real model, N runs per case; v2 = candidate evidence policy\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
@@ -382,6 +383,17 @@ class TelegramApprovalBot {
           "approving one automatically submits it to the real platform.\n\n" +
           "You'll also get a message automatically whenever a new approval is needed."
       );
+      return;
+    }
+
+    if (text === "/usage") {
+      // Lesson A4: how many model REQUESTS this process made today (UTC), by source. Measurement only; resets at midnight UTC and on restart.
+      const u = require("./core/llmUsage").snapshot();
+      const lines = [`Model requests today (UTC ${u.day || "-"}), counted since ${u.since ? u.since.slice(11, 16) + " UTC" : "start"} (resets on restart):`, `Total attempts: ${u.totalAttempts}`];
+      for (const r of u.rows.slice(0, 20)) lines.push(`- ${escapeHtml(r.source)}: ${r.attempts} (ok ${r.ok}, failed ${r.failed}, tokens ${r.tokens}) ${escapeHtml(Object.entries(r.byProvider).map(([k, v]) => `${k.replace("Client", "")} ${v}`).join(", "))}`);
+      if (u.rows.length === 0) lines.push("(no requests yet since the last restart)");
+      lines.push("", "Groq free tier allows about 100 requests/day on this account; the provider counts on its own clock, so this is an estimate.");
+      await this._send(chatId, lines.join("\n"));
       return;
     }
 

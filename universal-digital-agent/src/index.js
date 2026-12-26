@@ -140,7 +140,7 @@ function buildAgent() {
     const system = mode === "answer"
       ? "You solve short obfuscated lobster word problems (mixed case, doubled letters, punctuation inside words). Work out the question carefully and reply with ONLY the final number with two decimals, e.g. 15.00. If unsure reply UNSURE."
       : "You read obfuscated lobster arithmetic puzzles (mixed case, doubled letters, punctuation inside words). Do not solve. Reply with ONLY JSON: {\"a\":<first number>,\"b\":<second number>,\"op\":\"+\"|\"-\"|\"*\"|\"/\"} where op is the operation that answers the question. If unsure reply {}.";
-    const g = await agent.modelRouter.generate(system, `Puzzle:\n${text}`, "default");
+    const g = await agent.modelRouter.generate(system, `Puzzle:\n${text}`, "default", { source: "moltbook-verify" });
     return g.text;
   });
   agent.connectors.register("moltbook", {

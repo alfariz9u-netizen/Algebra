@@ -446,7 +446,7 @@ class UniversalAgent {
     try {
       generation = capability.allowsTools
         ? await this._executeWithTools(capability, userPrompt)
-        : await this.modelRouter.generate(capability.systemPrompt, userPrompt, capability.tier);
+        : await this.modelRouter.generate(capability.systemPrompt, userPrompt, capability.tier, { source: `task:${task.sourceConnector || "other"}` });
     } catch (err) {
       this.audit.record({
         agentId: this.agentId,
@@ -665,7 +665,7 @@ class UniversalAgent {
     // question) is sent back with the exact reason. The validator is never loosened; the model is told what failed.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const generated = await this.modelRouter.generate(MOLTBOOK_POST_SYSTEM_PROMPT, buildMoltbookPostPrompt({ facts }) + feedback, "default");
+        const generated = await this.modelRouter.generate(MOLTBOOK_POST_SYSTEM_PROMPT, buildMoltbookPostPrompt({ facts }) + feedback, "default", { source: "moltbook-post" });
         reply = parseMoltbookPostReply(generated.text, facts);
       } catch (err) {
         // No cooldown is consumed: nothing was posted and Moltbook wasn't hit.
@@ -819,7 +819,7 @@ class UniversalAgent {
     }
 
     try {
-      const { text, usage } = await this.modelRouter.generate(qaCapability.systemPrompt, prompt, qaCapability.tier);
+      const { text, usage } = await this.modelRouter.generate(qaCapability.systemPrompt, prompt, qaCapability.tier, { source: "qa" });
       this.tokens.record(taskId, usage?.totalTokens || preflight.estimatedTotal);
       const parsed = parseJsonLoose(text);
       const score = Math.max(0, Math.min(100, Number(parsed.score) || 0));
@@ -944,7 +944,7 @@ class UniversalAgent {
   }
 
   async _executeWithTools(capability, userPrompt) {
-    const fallback = () => this.modelRouter.generate(capability.systemPrompt, userPrompt, capability.tier);
+    const fallback = () => this.modelRouter.generate(capability.systemPrompt, userPrompt, capability.tier, { source: "task-tools" });
 
     if (this.connectors.status("mcp") !== "CONNECTED") return fallback();
     const circuit = this.learning.checkCircuit("mcp", "callTool");
