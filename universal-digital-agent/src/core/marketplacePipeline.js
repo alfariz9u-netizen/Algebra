@@ -210,7 +210,7 @@ class MarketplacePipeline {
     for (const opp of opportunities) {
       // One ledger row per listing, not per cycle: production 2026-12-11 had 14,637 task_discovered rows (93% of the
       // whole ledger) because the same ~20 agentMarket/toku/moltJobs listings were re-written every 30 minutes.
-      if (this._firstTimeSeen(strategy.connectorName, opp.id)) this.agent.economics.record({ type: "task_discovered", connector: strategy.connectorName });
+      if (this._firstTimeSeen(strategy.connectorName, opp.id)) this.agent.economics.record({ type: "task_discovered", connector: strategy.connectorName, listingId: String(opp.id) });
       if (this.learning) opp.successProbability = this.learning.calibratedSuccessProbability(strategy.connectorName, opp.successProbability);
       if (brain) {
         opp.realizationRate = plan.realizationRate; // an advertised reward is a hope: discount by what this connector really pays
@@ -223,6 +223,7 @@ class MarketplacePipeline {
       this.agent.economics.record({
         type: "task_rejected",
         connector: strategy.connectorName,
+        listingId: String(opp.id),
         expectedValueUsd: opp.expectedValue,
         reason: opp.rejectionReason,
       });
@@ -269,10 +270,10 @@ class MarketplacePipeline {
    * agent could not tell a dead connector (auth/config) from a bad listing or a weak draft, and kept
    * retrying all of them. `failureKind` feeds AgentBrain.diagnose().
    */
-  _recordFailure(connector, taskId, cause, forcedKind) {
+  _recordFailure(connector, taskId, cause, forcedKind, listingId) {
     const reason = String((cause && cause.message) || cause || "unknown").replace(/\s+/g, " ").slice(0, 240);
     const failureKind = forcedKind || LearningEngine.classifyError(cause).kind;
-    this.agent.economics.record({ type: "task_failed", taskId, connector, reason, failureKind });
+    this.agent.economics.record({ type: "task_failed", taskId, connector, reason, failureKind, ...(listingId != null ? { listingId: String(listingId) } : {}) });
     // Visible in the logs once per distinct cause (task_failed events used to be the only trace, and a connector whose
     // circuit kept re-opening with kind "unknown" gave no hint WHY). Ids are stripped so repeats collapse.
     this._loggedFailures = this._loggedFailures || new Set();
@@ -284,13 +285,13 @@ class MarketplacePipeline {
   }
 
   async _processOpportunity(strategy, opportunity) {
-    this.agent.economics.record({ type: "task_accepted", connector: strategy.connectorName, expectedValueUsd: opportunity.expectedValue });
+    this.agent.economics.record({ type: "task_accepted", connector: strategy.connectorName, listingId: String(opportunity.id), expectedValueUsd: opportunity.expectedValue });
 
     let task;
     try {
       task = await strategy.toTask(opportunity.raw); // may be async (AgenC fetches the job spec)
     } catch (err) {
-      this._recordFailure(strategy.connectorName, undefined, `toTask failed: ${err.message}`);
+      this._recordFailure(strategy.connectorName, undefined, `toTask failed: ${err.message}`, undefined, opportunity.id);
       this._retire(strategy, opportunity, `toTask failed: ${err.message}`);
       return { opportunity, outcome: { status: "failed", reason: `toTask failed: ${err.message}` } };
     }
@@ -308,7 +309,7 @@ class MarketplacePipeline {
     }
 
     if (outcome.status !== "success") {
-      this._recordFailure(strategy.connectorName, task.id, `verification/QA failed: ${outcome.reason || "unknown"}`, "qa");
+      this._recordFailure(strategy.connectorName, task.id, `verification/QA failed: ${outcome.reason || "unknown"}`, "qa", opportunity.id);
       this._retire(strategy, opportunity, `verification/QA failed: ${outcome.reason || "unknown"}`);
       this._learnFromFailure(strategy, task, outcome.reason || "verification/QA failed");
       return { opportunity, outcome };
@@ -341,6 +342,7 @@ class MarketplacePipeline {
       this.agent.economics.record({
         type: "task_completed",
         taskId: task.id,
+        listingId: String(opportunity.id),
         connector: strategy.connectorName,
         model: outcome.meta?.model,
         tokenUsage: outcome.meta?.tokenUsage || 0,
@@ -360,7 +362,7 @@ class MarketplacePipeline {
       const learning = await this._shareLearning(strategy.connectorName, task, outcome);
       return { opportunity, outcome, submission, learning };
     } catch (err) {
-      this._recordFailure(strategy.connectorName, task.id, err);
+      this._recordFailure(strategy.connectorName, task.id, err, undefined, opportunity.id);
       if (this.learning) {
         this.learning.recordAttempt(strategy.connectorName, { won: false });
         const failure = this.learning.recordFailure(strategy.connectorName, strategy.submitOperation, err);
