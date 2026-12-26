@@ -41,6 +41,23 @@ class OpenRouterClient {
   }
 
   /**
+   * Key health check that costs NO model request: GET /key reports whether the key is valid and what is left.
+   * Never returns the key or its label (the label contains part of the key).
+   */
+  async checkKey(fetchImpl = fetch) {
+    if (!this.isConfigured) return { configured: false };
+    try {
+      const res = await fetchImpl(`${this.apiBase}/key`, { headers: { Authorization: `Bearer ${this.apiKey}` } });
+      const raw = await res.json().catch(() => ({}));
+      if (!res.ok) return { configured: true, valid: false, status: res.status, error: String(raw?.error?.message || "request failed").slice(0, 160) };
+      const d = raw?.data || {};
+      return { configured: true, valid: true, isFreeTier: d.is_free_tier, usage: d.usage, limit: d.limit, limitRemaining: d.limit_remaining, model: this.model };
+    } catch (e) {
+      return { configured: true, valid: null, error: String(e.message).slice(0, 160) };
+    }
+  }
+
+  /**
    * Generate content via OpenRouter's OpenAI-compatible chat completions API.
    * @param {string} systemPrompt - Role/instructions for the agent.
    * @param {string} userPrompt - The task-specific content.
