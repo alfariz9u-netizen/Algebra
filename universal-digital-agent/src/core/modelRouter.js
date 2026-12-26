@@ -1,5 +1,7 @@
 "use strict";
 
+const llmUsage = require("./llmUsage");
+
 const GeminiClient = require("../llm/geminiClient");
 const GrokClient = require("../llm/grokClient");
 const OpenRouterClient = require("../llm/openRouterClient");
@@ -108,8 +110,10 @@ class ModelRouter {
       }
       try {
         const result = await client.generate(systemPrompt, userPrompt, opts);
+        llmUsage.record(opts.source, client.constructor.name, { ok: true, tokens: result && result.usage && result.usage.totalTokens });
         return { ...result, provider: client.constructor.name, tier, model: client.model };
       } catch (err) {
+        llmUsage.record(opts.source, client.constructor.name, { ok: false });
         errors.push(`${client.constructor.name}: ${err.message}`);
       }
     }
@@ -143,6 +147,7 @@ class ModelRouter {
     tools = [],
     executeTool,
     maxIterations = Number(process.env.MCP_MAX_TOOL_ITERATIONS || 3),
+    source = "tool-loop",
   }) {
     const history = [];
     const totalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -150,7 +155,7 @@ class ModelRouter {
     let last = null;
 
     for (let i = 0; i <= maxIterations; i++) {
-      last = await this.generate(systemPrompt, userPrompt, tier, { tools, history });
+      last = await this.generate(systemPrompt, userPrompt, tier, { tools, history, source });
       if (last.usage) {
         totalUsage.inputTokens += last.usage.inputTokens || 0;
         totalUsage.outputTokens += last.usage.outputTokens || 0;

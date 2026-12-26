@@ -85,7 +85,7 @@ async function classify(taskOrText, modelRouter) {
 
   const capabilities = [...new Set(KEYWORD_MAP.map((k) => k.capability))];
   const systemPrompt = `Classify the task into exactly one of these capabilities: ${capabilities.join(", ")}. Respond with only the capability name, nothing else.`;
-  const { text: response } = await modelRouter.generate(systemPrompt, text, "fast");
+  const { text: response } = await modelRouter.generate(systemPrompt, text, "fast", { source: "intent-classifier" });
   const cleaned = response.trim().split(/\s+/)[0];
   const matched = capabilities.find((c) => c.toLowerCase() === cleaned.toLowerCase());
 

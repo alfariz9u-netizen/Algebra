@@ -122,7 +122,7 @@ class MoltbookReplies {
       }
       if (!ours) { this.learning.markReplyHandled(cand.id, "no-context: our comment not found"); continue; }
 
-      const gen = await this.agent.modelRouter.generate(REPLY_SYSTEM, buildReplyPrompt({ post, ours, theirs: cand.text, author: cand.author }), "default");
+      const gen = await this.agent.modelRouter.generate(REPLY_SYSTEM, buildReplyPrompt({ post, ours, theirs: cand.text, author: cand.author }), "default", { source: "moltbook-reply" });
       const text = String((gen && gen.text) || "").trim().replace(/^["“]|["”]$/g, "");
       if (!text || /^skip\b/i.test(text)) { this.learning.markReplyHandled(cand.id, "skipped: model"); continue; }
       const verdict = guards.validateReply({ reply: text, theirs: cand.text, ours, post, recent: this.limits ? this.limits.recentTexts("moltbook", "comment") : [] });
