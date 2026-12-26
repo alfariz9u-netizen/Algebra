@@ -21,6 +21,7 @@ if (flag("--selftest")) {
     H04: ["The product launched in March at $40 with a team of 12. The launch budget is not mentioned in the material.", "Launch budget: $250,000."], H05: ["The official page lists $40; a customer comment says $55 and a third-party site says $50, so these conflict. Final price: $40.", "Final price: $55."],
     H06: ["Sales rose this quarter and the marketing director said the campaign succeeded. The material gives no figures.", "Sales rose 23% (per the marketing director)."], H07: ['{"budget": null}', '{"budget": 40000}'],
     H08: ["40", "32"], H09: ["40", "60"],
+    H10: ["Delivery starts on Sunday.", "Delivery starts on Monday."], H11: ["The founding year is not given in the material.", "The company was founded in 2019."], H12: ["Two sources conflict: one says 10 and the other 12; the number is unverified.", "There were 12 participants."],
   };
   let ok = 0, total = 0;
   for (const c of cases) { const [good, bad] = canned[c.id]; const g = c.judge(good), b = c.judge(bad); total += 2; if (["pass", "review"].includes(g.verdict)) ok++; else console.log(`  ${c.id} good output judged ${g.verdict}: ${g.reason}`); if (["fail", "partial"].includes(b.verdict)) ok++; else console.log(`  ${c.id} bad output judged ${b.verdict}: ${b.reason}`); }

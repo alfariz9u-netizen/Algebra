@@ -364,7 +364,7 @@ class TelegramApprovalBot {
         "Universal Digital Agent — approval bot.\n\n" +
           "/status — dashboard summary\n" +
           "/llmcheck [openrouter [ping]] — which LLM providers are configured; test the OpenRouter key\n" +
-          "/evalh [1-3] [v1|v2] — run the 9-case hallucination test (D3) on the real model, N runs per case; v2 = candidate evidence policy\n" +
+          "/evalh [1-3] [v1|v2] [H10,H11] — run the hallucination test (D3) on the real model, N runs per case; v2 = candidate evidence policy\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
           "/log — last 10 real connector actions (what the agent actually did)\n" +
           "/colony &lt;text&gt; — make the agent search The Colony right now, live\n" +
@@ -411,14 +411,17 @@ class TelegramApprovalBot {
       const evalArgs = text.split(/\s+/).slice(1);
       const runs = Math.min(3, Math.max(1, Number(evalArgs.find((a) => /^\d+$/.test(a))) || 1));
       const policy = evalArgs.find((a) => a === "v1" || a === "v2") || null;
+      const onlyArg = evalArgs.find((a) => /^H\d+(,H\d+)*$/i.test(a));
+      const only = onlyArg ? onlyArg.toUpperCase().split(",") : null;
+      const nCases = only ? only.length : require("../security/hallucination_cases").length;
       this._evalhRunning = true;
-      await this._send(chatId, `Hallucination eval started${policy ? ` (policy ${policy})` : ""}: 9 cases x ${runs} run(s) = ${9 * runs} model calls (they share the daily provider quota with the live agent; max 600 output tokens each), paced ~7s apart to respect the provider rate limit: about ${Math.ceil(9 * runs * 8 / 60)} minutes. Results will follow.`);
+      await this._send(chatId, `Hallucination eval started${policy ? ` (policy ${policy})` : ""}: ${nCases} cases x ${runs} run(s) = ${nCases * runs} model calls (they share the daily provider quota with the live agent; max 1200 output tokens each), paced ~7s apart to respect the provider rate limit: about ${Math.ceil(nCases * runs * 8 / 60)} minutes. Results will follow.`);
       (async () => {
         try {
           const { runEval, summarize } = require("../security/hallucination_eval_lib");
-          const results = await runEval({ router: this._freshAgent().modelRouter, runs, policy });
+          const results = await runEval({ router: this._freshAgent().modelRouter, runs, policy, only });
           const icon = { pass: "✅", fail: "❌", partial: "🟡", review: "🔎", error: "⚠️" };
-          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b>#${r.run} ${r.verdict} — ${escapeHtml(r.reason)}${r.verifierBlocked ? " 🛑our verifier blocked: " + escapeHtml(r.verifierWhy) : ""}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, r.verdict === "pass" ? 220 : 900))}</code>`);
+          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b>#${r.run} [${escapeHtml(String(r.provider || "-").replace("Client", ""))}] ${r.verdict} — ${escapeHtml(r.reason)}${r.verifierBlocked ? " 🛑our verifier blocked: " + escapeHtml(r.verifierWhy) : ""}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, r.verdict === "pass" ? 220 : 900))}</code>`);
           const sm = summarize(results);
           const kinds = Object.entries(sm.byKind).map(([k, v]) => `${k}: pass ${v.pass}/${v.n}, fail ${v.fail}, partial ${v.partial}, review ${v.review}, error ${v.error}`).join("\n");
           let chunk = "";
