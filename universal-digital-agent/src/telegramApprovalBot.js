@@ -364,6 +364,7 @@ class TelegramApprovalBot {
         "Universal Digital Agent — approval bot.\n\n" +
           "/status — dashboard summary\n" +
           "/usage — model requests made today, by source (measurement only)\n" +
+          "/evalp [v1|v2] — compare the live and candidate capability prompts on 4 cases (4 model calls)\n" +
           "/llmcheck [openrouter [ping]] — which LLM providers are configured; test the OpenRouter key\n" +
           "/evalh [1-3] [v1|v2] [H10,H11] — run the hallucination test (D3) on the real model, N runs per case; v2 = candidate evidence policy\n" +
           "/pending — list and re-send buttons for pending approvals\n" +
@@ -414,6 +415,29 @@ class TelegramApprovalBot {
         } else if (k.valid) lines.push("- (send /llmcheck openrouter ping for one real completion; it uses 1 of the free daily requests)");
       } else lines.push("", "Send /llmcheck openrouter to test the OpenRouter key.");
       await this._send(chatId, lines.join("\n"));
+      return;
+    }
+
+    if (text === "/evalp" || text.startsWith("/evalp ")) {
+      // Lesson A2: compare the live capability prompts (v1) with the candidate prompts (v2) on 4 cases = 4 model calls.
+      if (this._evalpRunning) { await this._send(chatId, "The prompt eval is already running."); return; }
+      const version = text.split(/\s+/).slice(1).find((a) => a === "v1" || a === "v2") || "v1";
+      this._evalpRunning = true;
+      await this._send(chatId, `Prompt eval started (prompts ${version}): 4 cases = 4 model calls on the shared daily quota, about 1 minute.`);
+      (async () => {
+        try {
+          const { runPromptEval } = require("../security/prompt_eval_lib");
+          const results = await runPromptEval({ router: this._freshAgent().modelRouter, version });
+          const icon = { pass: "✅", fail: "❌", partial: "🟡", review: "🔎", error: "⚠️" };
+          const lines = results.map((r) => `${icon[r.verdict] || "?"} <b>${r.id}</b> (${escapeHtml(r.kind)}) ${r.verdict} — ${escapeHtml(r.reason)}\n<code>${escapeHtml(String(r.output).replace(/\s+/g, " ").slice(0, r.verdict === "pass" ? 200 : 700))}</code>`);
+          await this._send(chatId, lines.join("\n\n") || "(no results)");
+          if (results.quotaExhausted) await this._send(chatId, "⛔ The provider's DAILY request quota is exhausted. Stopped.");
+          const pass = results.filter((r) => r.verdict === "pass").length;
+          await this._send(chatId, `<b>Summary (${version})</b>: pass ${pass}/${results.length}`);
+        } catch (e) {
+          await this._send(chatId, `Prompt eval failed: ${escapeHtml(e.message)}`).catch(() => {});
+        } finally { this._evalpRunning = false; }
+      })();
       return;
     }
 
