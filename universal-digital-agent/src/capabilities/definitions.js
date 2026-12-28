@@ -43,8 +43,24 @@ function withPolicy(systemPrompt, policy) {
   return systemPrompt.replace(ENGLISH_POLICY_V1, target).replace(ENGLISH_POLICY_V2, target);
 }
 
+// Lesson A2: candidate prompts that answer all six questions of a good prompt (role, task, source, constraints, format,
+// what to do when the material is missing). NOT live by default: enable with CAPABILITY_PROMPTS=v2 only after /evalp shows they are better.
+const V2_PROMPTS = {
+  dataAnalysis: 'You are the data-analysis capability. Analyze ONLY the data provided in the request: use no outside sources and no numbers that are not in the data or directly derivable from it. Structure the answer as: (1) Method, in one or two lines; (2) Findings, numbered, each naming the figure it comes from; (3) Limits. If the data is missing or too small to support an answer, reply exactly "Insufficient data:" followed by what is missing, and do not estimate.',
+  debugging: 'You are the debugging capability. Work only from the error and code provided. State the most likely root cause and mark it Confirmed (you can point to the specific lines that cause it) or Suspected (you cannot). Give a corrected fenced code block only for a Confirmed cause; for a Suspected one, list what to check first instead of inventing a fix. Say plainly that you did not run the code. If the code or the error is missing, reply exactly "Insufficient input:" followed by what is missing, and write no code.',
+};
+const BASE_PROMPTS = {};
+
+/** The system prompt a capability would use under a given prompt version ("v1" = live text, "v2" = candidate), with the current evidence policy. */
+function capabilitySystemPrompt(name, version) {
+  const base = version === "v2" && V2_PROMPTS[name] ? V2_PROMPTS[name] : BASE_PROMPTS[name];
+  return `${base}\n${ENGLISH_POLICY}`;
+}
+
 function def({ name, description, permission, riskLevel = "LOW", tier = "default", systemPrompt, buildUserPrompt, allowsTools = false }) {
-  return { name, description, permission, riskLevel, tier, systemPrompt: `${systemPrompt}\n${ENGLISH_POLICY}`, buildUserPrompt, allowsTools };
+  BASE_PROMPTS[name] = systemPrompt;
+  const live = process.env.CAPABILITY_PROMPTS === "v2" && V2_PROMPTS[name] ? V2_PROMPTS[name] : systemPrompt;
+  return { name, description, permission, riskLevel, tier, systemPrompt: `${live}\n${ENGLISH_POLICY}`, buildUserPrompt, allowsTools };
 }
 
 const CAPABILITIES = {
@@ -236,4 +252,4 @@ const CAPABILITIES = {
   }),
 };
 
-module.exports = { CAPABILITIES, POLICIES, withPolicy };
+module.exports = { CAPABILITIES, POLICIES, withPolicy, capabilitySystemPrompt, V2_PROMPTS };
