@@ -300,32 +300,52 @@ class MoltbookConnector {
       throw new Error(`could not solve challenge safely (symbol-vs-wording conflict, no model call made) puzzle="${text.replace(/\s+/g, " ").slice(0, 320)}"`);
     }
 
-    // The two readings are independent: ask both at once (a challenge code expires, so latency matters).
-    const [partsOut, answerOut] = await Promise.allSettled([this._llmReader(text, "parts"), this._llmReader(text, "answer")]);
+    const parseParts = (partsOut) => {
+      try {
+        if (!partsOut || partsOut.status !== "fulfilled") return null;
+        const raw = partsOut.value;
+        const m = String(raw || "").match(/\{[\s\S]*\}/);
+        const parsed = m ? JSON.parse(m[0]) : null;
+        const a = parsed && Number(parsed.a), b = parsed && Number(parsed.b), op = parsed && String(parsed.op || "");
+        const pool = candidateNumbers(text);
+        const used = new Set();
+        const has = (v) => { const i = pool.findIndex((x, k) => x === v && !used.has(k)); if (i >= 0) used.add(i); return i >= 0; };
+        if (parsed && Number.isFinite(a) && Number.isFinite(b) && ["+", "-", "*", "/"].includes(op) && has(a) && has(b)) {
+          const r = applyOp(a, op, b);
+          if (Number.isFinite(r)) return r.toFixed(2);
+        }
+      } catch { /* unreadable */ }
+      return null;
+    };
+    const parseAnswer = (answerOut) => {
+      try {
+        if (!answerOut || answerOut.status !== "fulfilled") return null;
+        const m = String(answerOut.value || "").trim().match(/^-?\d+(?:\.\d+)?$/);
+        if (m) return Number(m[0]).toFixed(2);
+      } catch { /* unreadable */ }
+      return null;
+    };
 
+    // Request budget (lesson A4): when the keyword solver produced an answer, the decision rule below accepts it
+    // whenever the "parts" reading equals it, whatever the direct-answer reading says (every branch). So the
+    // "parts" reading is asked first, and the second model call is skipped when it already matches. The decision is
+    // identical for every input; only a request is saved. With no keyword answer both readings are asked at once,
+    // as before (a challenge code expires, so latency matters).
+    let partsOut, answerOut;
     let viaParts = null;
-    try {
-      if (partsOut.status !== "fulfilled") throw partsOut.reason;
-      const raw = partsOut.value;
-      const m = String(raw || "").match(/\{[\s\S]*\}/);
-      const parsed = m ? JSON.parse(m[0]) : null;
-      const a = parsed && Number(parsed.a), b = parsed && Number(parsed.b), op = parsed && String(parsed.op || "");
-      const pool = candidateNumbers(text);
-      const used = new Set();
-      const has = (v) => { const i = pool.findIndex((x, k) => x === v && !used.has(k)); if (i >= 0) used.add(i); return i >= 0; };
-      if (parsed && Number.isFinite(a) && Number.isFinite(b) && ["+", "-", "*", "/"].includes(op) && has(a) && has(b)) {
-        const r = applyOp(a, op, b);
-        if (Number.isFinite(r)) viaParts = r.toFixed(2);
-      }
-    } catch { viaParts = null; }
-
     let viaAnswer = null;
-    try {
-      if (answerOut.status !== "fulfilled") throw answerOut.reason;
-      const raw = answerOut.value;
-      const m = String(raw || "").trim().match(/^-?\d+(?:\.\d+)?$/);
-      if (m) viaAnswer = Number(m[0]).toFixed(2);
-    } catch { viaAnswer = null; }
+    if (keyword) {
+      partsOut = (await Promise.allSettled([this._llmReader(text, "parts")]))[0];
+      viaParts = parseParts(partsOut);
+      if (viaParts !== keyword) {
+        answerOut = (await Promise.allSettled([this._llmReader(text, "answer")]))[0];
+        viaAnswer = parseAnswer(answerOut);
+      }
+    } else {
+      [partsOut, answerOut] = await Promise.allSettled([this._llmReader(text, "parts"), this._llmReader(text, "answer")]);
+      viaParts = parseParts(partsOut);
+      viaAnswer = parseAnswer(answerOut);
+    }
 
     // Decision rule (every case below happened in production on 2026-12-08):
     //  - both model readings agree and the keyword solver either abstained or agrees  -> submit;
